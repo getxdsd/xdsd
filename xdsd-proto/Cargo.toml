@@ -1,0 +1,12 @@
+[package]
+name = "xdsd-proto"
+description = "xdsd 的协议定义与生成代码"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+readme = "README.md"
+keywords = ["xds", "envoy", "grpc", "protobuf"]
+categories = ["network-programming", "api-bindings"]

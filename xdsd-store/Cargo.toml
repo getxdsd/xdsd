@@ -1,0 +1,13 @@
+[package]
+name = "xdsd-store"
+description = "xdsd 的存储层：PostgreSQL（配置与审计）与 Redis（注册活性层）"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+readme = "README.md"
+keywords = ["xds", "control-plane"]
+categories = ["database", "network-programming"]
+publish = false

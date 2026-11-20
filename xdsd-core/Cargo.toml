@@ -1,0 +1,15 @@
+[package]
+name = "xdsd-core"
+description = "xdsd 的纯逻辑层：空间与配置模型、资源生成、ADS 状态机"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+readme = "README.md"
+keywords = ["xds", "envoy", "grpc", "control-plane"]
+categories = ["network-programming"]
+publish = false
+
+[dependencies]

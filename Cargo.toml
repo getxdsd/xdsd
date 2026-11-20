@@ -1,0 +1,13 @@
+[workspace]
+resolver = "3"
+members = ["xdsd-core", "xdsd-ctl","xdsd-proto", "xdsd-store", "xdsd-rust", "xdsd-cli"]
+default-members = ["xdsd-ctl"]
+exclude = ["legacy", "xdsd-node", "xdsd-web"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+license = "MIT OR Apache-2.0"
+authors = ["PeiYu Cui <i@cuipeiyu.com>"]
+repository = "https://github.com/cuipeiyu/xdsd"

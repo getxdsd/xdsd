@@ -1,0 +1,44 @@
+{
+  "name": "xdsd",
+  "version": "0.1.0",
+  "description": "xdsd 客户端 SDK：gRPC 客户端经 xDS 做服务发现与配置获取",
+  "license": "MIT OR Apache-2.0",
+  "author": "PeiYu Cui <i@cuipeiyu.com>",
+  "type": "module",
+  "main": "./src/index.js",
+  "types": "./types/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./types/index.d.ts",
+      "import": "./src/index.js"
+    }
+  },
+  "files": [
+    "src",
+    "types",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "keywords": [
+    "xds",
+    "envoy",
+    "grpc",
+    "service-discovery",
+    "control-plane"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/cuipeiyu/xdsd.git",
+    "directory": "xdsd-node"
+  },
+  "bugs": {
+    "url": "https://github.com/cuipeiyu/xdsd/issues"
+  },
+  "homepage": "https://github.com/cuipeiyu/xdsd#readme",
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
+  }
+}

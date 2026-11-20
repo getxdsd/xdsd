@@ -1,0 +1,13 @@
+[package]
+name = "xdsd-ctl"
+description = "xdsd 控制面进程"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+readme = "README.md"
+keywords = ["xds", "envoy", "control-plane"]
+categories = ["network-programming", "command-line-utilities"]
+publish = false

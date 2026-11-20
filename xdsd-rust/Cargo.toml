@@ -1,0 +1,12 @@
+[package]
+name = "xdsd"
+description = "xdsd 客户端 SDK：gRPC 客户端经 xDS 做服务发现与配置获取"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+readme = "README.md"
+keywords = ["xds", "sdk", "envoy", "grpc", "service-discovery"]
+categories = ["network-programming", "api-bindings"]
