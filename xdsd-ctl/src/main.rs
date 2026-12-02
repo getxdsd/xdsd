@@ -48,6 +48,12 @@ const DEFAULT_REFRESH_MS: u64 = 0;
 const MIN_REFRESH_MS: u64 = 100;
 
 fn main() {
+    // 先处理 --version：不读环境变量、不连库，供发布物自检和版本对齐。
+    if std::env::args().any(|arg| arg == "--version" || arg == "-V") {
+        println!("xdsd-ctl {}", env!("CARGO_PKG_VERSION"));
+        return;
+    }
+
     let log_filter = std::env::var("RUST_LOG")
         .unwrap_or_else(|_| "info,sqlx=warn,sea_orm=warn,hyper=warn".to_string());
     tracing_subscriber::fmt()

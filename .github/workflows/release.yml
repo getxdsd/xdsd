@@ -169,6 +169,46 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  build-macos:
+    name: 构建 macOS CLI
+    needs: version
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: macos-universal
+
+      - name: 编译 macOS CLI
+        run: |
+          cargo build --release --locked -p xdsd-cli --target aarch64-apple-darwin
+          cargo build --release --locked -p xdsd-cli --target x86_64-apple-darwin
+
+      - name: 合成 universal 二进制
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          lipo -create \
+            target/aarch64-apple-darwin/release/xdsd \
+            target/x86_64-apple-darwin/release/xdsd \
+            -output dist/xdsd-darwin-universal
+          chmod 0755 dist/xdsd-darwin-universal
+          file dist/xdsd-darwin-universal
+          lipo -info dist/xdsd-darwin-universal
+          dist/xdsd-darwin-universal --version
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: xdsd-darwin
+          path: dist/xdsd-darwin-universal
+          if-no-files-found: error
+          retention-days: 7
+
   image:
     name: 推送镜像
     needs: [version, build]
@@ -262,8 +302,8 @@ jobs:
           cosign sign --yes "docker.io/${DOCKERHUB_USERNAME}/xdsd@${DIGEST}"
 
   release:
-    name: 发布 CLI
-    needs: [version, build, image]
+    name: 发布二进制
+    needs: [version, build, build-macos, image]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -280,6 +320,10 @@ jobs:
         with:
           name: binaries-arm64
           path: dist/linux-arm64
+      - uses: actions/download-artifact@v4
+        with:
+          name: xdsd-darwin
+          path: dist/darwin
 
       - name: 准备发布文件
         run: |
@@ -288,8 +332,16 @@ jobs:
           # xdsd-cli 的产物名是 xdsd；发布名带上平台，避免下载后不知道是哪份
           install -m 0755 dist/linux-amd64/xdsd release/xdsd-linux-amd64
           install -m 0755 dist/linux-arm64/xdsd release/xdsd-linux-arm64
+          install -m 0755 dist/linux-amd64/xdsd-ctl release/xdsd-ctl-linux-amd64
+          install -m 0755 dist/linux-arm64/xdsd-ctl release/xdsd-ctl-linux-arm64
+          install -m 0755 dist/darwin/xdsd-darwin-universal release/xdsd-darwin-universal
           cd release
-          sha256sum xdsd-linux-amd64 xdsd-linux-arm64 > SHA256SUMS
+          sha256sum \
+            xdsd-linux-amd64 \
+            xdsd-linux-arm64 \
+            xdsd-ctl-linux-amd64 \
+            xdsd-ctl-linux-arm64 \
+            xdsd-darwin-universal > SHA256SUMS
           cat SHA256SUMS
 
       - uses: sigstore/cosign-installer@v3
@@ -347,6 +399,9 @@ jobs:
           gh release upload "$TAG" \
             release/xdsd-linux-amd64 \
             release/xdsd-linux-arm64 \
+            release/xdsd-ctl-linux-amd64 \
+            release/xdsd-ctl-linux-arm64 \
+            release/xdsd-darwin-universal \
             release/SHA256SUMS \
             release/SHA256SUMS.bundle \
             --clobber

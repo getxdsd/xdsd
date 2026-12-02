@@ -28,7 +28,8 @@ RUN chmod 0755 \
     /usr/local/bin/migration
 
 # 构建期冒烟：确认这个架构的二进制真能在 Alpine 里跑起来（arm64 下由 buildx/QEMU 执行）。
-RUN /usr/local/bin/xdsd --version
+RUN /usr/local/bin/xdsd --version \
+    && /usr/local/bin/xdsd-ctl --version
 
 LABEL org.opencontainers.image.title="xdsd" \
       org.opencontainers.image.description="通用 xDS 控制面" \

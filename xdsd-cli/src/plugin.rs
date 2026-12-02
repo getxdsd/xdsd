@@ -129,6 +129,26 @@ pub fn exec(name: &str, args: &[String]) -> ! {
         std::process::exit(127);
     }
     let Some(path) = find(name) else {
+        if name == "ctl" {
+            eprintln!(
+                "错误：找不到 xdsd-ctl（需要与 xdsd {} 同版本）",
+                env!("CARGO_PKG_VERSION")
+            );
+            if cfg!(target_os = "linux") {
+                eprintln!(
+                    "下载：{}/releases/tag/{}",
+                    env!("CARGO_PKG_REPOSITORY"),
+                    env!("CARGO_PKG_VERSION")
+                );
+                eprintln!("或使用 Docker 镜像（镜像内已包含 xdsd-ctl）。");
+            } else {
+                eprintln!(
+                    "xdsd-ctl 目前只发布 Linux 版本；请使用 Docker 镜像，或在 Linux 主机上运行。"
+                );
+            }
+            eprintln!("也可以把 xdsd-ctl 放到 xdsd 同目录或 PATH。");
+            std::process::exit(127);
+        }
         eprintln!("错误：找不到插件 {PREFIX}{name}");
         let dirs: Vec<String> = search_dirs()
             .iter()

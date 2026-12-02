@@ -63,9 +63,21 @@ docker run -d --name xdsd --network xdsd \
 
 ## 使用
 
+### 下载
+
+| 组件 | 用途 | 平台 | 文件 |
+|---|---|---|---|
+| `xdsd` | CLI，远程管理 | Linux amd64 / arm64 | `xdsd-linux-amd64` / `xdsd-linux-arm64` |
+| `xdsd` | CLI，远程管理 | macOS universal | `xdsd-darwin-universal` |
+| `xdsd-ctl` | 控制面服务端 | Linux amd64 / arm64 | `xdsd-ctl-linux-amd64` / `xdsd-ctl-linux-arm64` |
+
+从 [GitHub Releases](https://github.com/getxdsd/xdsd/releases) 下载对应文件。`xdsd ctl` 需要同版本的 `xdsd-ctl`，镜像内已包含两者。
+
+macOS 二进制未签名/公证；首次运行如被 Gatekeeper 拦截，请执行 `xattr -d com.apple.quarantine /file/path/to/xdsd`。
+
 ### 命令行
 
-`xdsd` 负责身份、registry 和账号管理，业务操作通过 HTTP API 或管理台完成。可以从 [GitHub Releases](https://github.com/getxdsd/xdsd/releases) 下载对应架构的二进制，或直接使用镜像内的 CLI。
+`xdsd` 负责身份、registry 和账号管理，业务操作通过 HTTP API 或管理台完成。下载后放到 `PATH`，或直接使用镜像内的 CLI。
 
 ```bash
 # ctl 不在本机时，把地址换成实际的管理面地址
@@ -98,7 +110,7 @@ Rust SDK 见 [`xdsd-rust`](xdsd-rust)，Node.js SDK 见 [`xdsd-node`](xdsd-node)
 docker run --rm ... ghcr.io/getxdsd/xdsd:0.2.0 xdsd ctl --ui
 ```
 
-镜像中还包含 `migration` 和 `xdsd` CLI，可以直接执行：
+镜像中还包含 `xdsd-ctl`、`migration` 和 `xdsd` CLI，可以直接执行：
 
 ```bash
 docker run --rm -e DATABASE_URL=... ghcr.io/getxdsd/xdsd:0.2.0 migration status
