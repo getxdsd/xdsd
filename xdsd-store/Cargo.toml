@@ -11,3 +11,24 @@ readme = "README.md"
 keywords = ["xds", "control-plane"]
 categories = ["database", "network-programming"]
 publish = false
+
+[dependencies]
+migration = { path = "../migration" }
+sea-orm = { workspace = true }
+argon2 = "0.5"
+anyhow = "1"
+base64 = "0.22"
+chacha20poly1305 = { version = "0.10", features = ["rand_core"] }
+getrandom = "0.3"
+redis = { version = "1", features = ["tokio-comp", "connection-manager"] }
+sha2 = { workspace = true }
+tracing = { workspace = true }
+tokio = { workspace = true, features = ["rt", "time"] }
+uuid = { version = "1", features = ["v7"] }
+xdsd-core = { path = "../xdsd-core" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+# 集成测试用 `#[tokio::test]`
+tokio = { workspace = true, features = ["macros", "rt"] }

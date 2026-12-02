@@ -10,3 +10,11 @@ repository.workspace = true
 readme = "README.md"
 keywords = ["xds", "envoy", "grpc", "protobuf"]
 categories = ["network-programming", "api-bindings"]
+
+[dependencies]
+prost = { workspace = true }
+tonic = { workspace = true }
+tonic-prost = "0.14"
+
+[build-dependencies]
+tonic-prost-build = "0.14"

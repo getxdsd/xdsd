@@ -1,6 +1,6 @@
 {
-  "name": "xdsd",
-  "version": "0.1.0",
+  "name": "@xdsd/sdk",
+  "version": "0.2.0",
   "description": "xdsd 客户端 SDK：gRPC 客户端经 xDS 做服务发现与配置获取",
   "license": "MIT OR Apache-2.0",
   "author": "PeiYu Cui <i@cuipeiyu.com>",
@@ -16,8 +16,18 @@
   "files": [
     "src",
     "types",
+    "proto",
     "README.md"
   ],
+  "scripts": {
+    "sync-proto": "node scripts/sync-proto.mjs",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "@grpc/grpc-js": "^1.12.0",
+    "@grpc/proto-loader": "^0.7.13",
+    "yaml": "^2.6.0"
+  },
   "engines": {
     "node": ">=20"
   },
@@ -30,13 +40,13 @@
   ],
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/cuipeiyu/xdsd.git",
+    "url": "git+https://github.com/getxdsd/xdsd.git",
     "directory": "xdsd-node"
   },
   "bugs": {
-    "url": "https://github.com/cuipeiyu/xdsd/issues"
+    "url": "https://github.com/getxdsd/xdsd/issues"
   },
-  "homepage": "https://github.com/cuipeiyu/xdsd#readme",
+  "homepage": "https://github.com/getxdsd/xdsd#readme",
   "publishConfig": {
     "access": "public",
     "registry": "https://registry.npmjs.org/"

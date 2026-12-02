@@ -1,6 +1,6 @@
 [package]
 name = "xdsd"
-description = "xdsd 客户端 SDK：gRPC 客户端经 xDS 做服务发现与配置获取"
+description = "xdsd 客户端 SDK：向控制面注册服务实例并读写业务配置"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -8,5 +8,42 @@ license.workspace = true
 authors.workspace = true
 repository.workspace = true
 readme = "README.md"
-keywords = ["xds", "sdk", "envoy", "grpc", "service-discovery"]
+keywords = ["xds", "sdk", "service-discovery", "config", "grpc"]
 categories = ["network-programming", "api-bindings"]
+
+[features]
+default = ["register", "config"]
+# 业务配置的读取与订阅（Config.Get / Config.Watch）
+config = ["dep:serde", "dep:serde_yaml_ng"]
+# 入网注册（Registry.Register / Heartbeat / Deregister）；Join 不在此门控下，
+# 连接控制面时的归属探活始终可用
+register = []
+# 控制面用 TLS 时开启；默认明文，避免给不用的部署增加 ring/native-roots 的编译成本
+tls = ["tonic/tls-ring", "tonic/tls-native-roots"]
+
+[dependencies]
+xdsd-proto = { version = "0.2.0", path = "../xdsd-proto" }
+# `Channel` / `Streaming` / metadata 全部来自这里，故 tonic 0.14 出现在公开 API 中
+tonic = { workspace = true }
+tokio = { workspace = true, features = ["rt", "sync", "time"] }
+# `ReceiverStream` 与 `Stream` trait
+tokio-stream = { workspace = true }
+tracing = { workspace = true }
+thiserror = "2"
+serde = { workspace = true, optional = true }
+serde_yaml_ng = { workspace = true, optional = true }
+
+[dev-dependencies]
+# 示例用到 `#[tokio::main]` 与 Ctrl-C 关停
+tokio = { workspace = true, features = ["time", "sync", "macros", "rt-multi-thread", "signal"] }
+tracing-subscriber = { workspace = true }
+
+# 注册本进程服务并常驻心跳
+[[example]]
+name = "register"
+required-features = ["register"]
+
+# 取配置并订阅变更
+[[example]]
+name = "config"
+required-features = ["config"]

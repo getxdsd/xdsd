@@ -1,0 +1,46 @@
+// 业务配置的读取与订阅。
+syntax = "proto3";
+
+package xdsd.config.v1;
+
+service Config {
+  // 一次性获取当前值。
+  rpc Get(ConfigRequest) returns (ConfigResponse);
+  // 订阅变更：首条为当前值，之后仅在内容变化（含删除、密钥值变化）时推送。
+  //
+  // 断线重连时把上次收到的 version 填进 `since_version`：与该版本相同的首帧
+  // 会被跳过。删除按「内容为空」推送（kind = UNSPECIFIED、payload 空），
+  // 客户端据此清掉本地缓存，不要等一个永远不会来的新版本号。
+  rpc Watch(ConfigRequest) returns (stream ConfigResponse);
+}
+
+message ConfigRequest {
+  // 空间 ID；空 = 默认空间（带数据面凭证时 = 凭证绑定的空间）。
+  string namespace_id = 1;
+  // 配置 key，字符集 `[A-Za-z0-9._-]{1,64}`。
+  string key = 2;
+  // 断点续传起点：上次收到的 version。0 = 不要跳过首帧。
+  int64 since_version = 3;
+}
+
+// 返回值的来源类型。
+enum ConfigKind {
+  // 不存在。
+  CONFIG_KIND_UNSPECIFIED = 0;
+  // 普通配置。
+  CONFIG_KIND_CONFIG = 1;
+  // 组合配置（已展开）。
+  CONFIG_KIND_COMBINED = 2;
+}
+
+message ConfigResponse {
+  // 配置版本，微秒时间戳（64 位）；0 = 不存在。
+  int64 version = 1;
+  ConfigKind kind = 2;
+  // 规范化后的 YAML 文本
+  bytes payload = 3;
+  // 记录损坏或解密失败时为 false。
+  bool valid = 4;
+  // valid = false 时的原因。
+  string error = 5;
+}

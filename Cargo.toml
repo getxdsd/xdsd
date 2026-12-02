@@ -1,13 +1,41 @@
 [workspace]
 resolver = "3"
-members = ["xdsd-core", "xdsd-ctl","xdsd-proto", "xdsd-store", "xdsd-rust", "xdsd-cli"]
+members = ["xdsd-core", "xdsd-ctl", "xdsd-proto", "xdsd-store", "xdsd-rust", "xdsd-cli"]
 default-members = ["xdsd-ctl"]
-exclude = ["legacy", "xdsd-node", "xdsd-web"]
+exclude = ["xdsd-node", "xdsd-web"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.88"
 license = "MIT OR Apache-2.0"
 authors = ["PeiYu Cui <i@cuipeiyu.com>"]
-repository = "https://github.com/cuipeiyu/xdsd"
+repository = "https://github.com/getxdsd/xdsd"
+
+[workspace.dependencies]
+# 库 crate 不该因为 workspace 基底被迫带上 `rt-multi-thread`
+tokio = "1.54"
+tokio-stream = "0.1"
+# 日志
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+# 序列化
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde_yaml_ng = "0.10"
+# gRPC 与协议
+prost = "0.14"
+tonic = "0.14"
+envoy-types = "0.7.7"
+# 存储
+sea-orm = { version = "2.0", default-features = false, features = [
+    "sqlx-postgres",
+    "runtime-tokio-rustls",
+] }
+# 哈希：SHA-256 用于审计链、webhook 签名、主密钥指纹与 TOTP
+sha2 = "0.10"
+
+# 发布产物在构建时剥符号：cross 构建不需要再找目标架构的 strip 工具。
+# 代价是 release 二进制的 panic 回溯没有符号；要排障时用 debug 构建。
+[profile.release]
+strip = "symbols"

@@ -11,3 +11,48 @@ readme = "README.md"
 keywords = ["xds", "envoy", "control-plane"]
 categories = ["network-programming", "command-line-utilities"]
 publish = false
+
+[dependencies]
+axum = { version = "0.8", features = ["ws"] }
+tower-http = { version = "0.6", features = ["catch-panic"] }
+envoy-types = { workspace = true }
+# gRPC 鉴权图层的 Service 签名要写出 `http::Request<Body>`，绕不开这个类型
+http = "1"
+prometheus-client = "0.26"
+serde = { workspace = true }
+serde_json = { workspace = true }
+serde_yaml_ng = { workspace = true }
+tonic = { workspace = true }
+# 图层的 `Layer` / `Service` trait；`util` 只有测试用，放在 dev-dependencies
+tower = "0.5"
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+xdsd-core = { path = "../xdsd-core" }
+xdsd-proto = { path = "../xdsd-proto" }
+xdsd-store = { path = "../xdsd-store" }
+tokio = { workspace = true, features = [
+    "rt-multi-thread",
+    "macros",
+    "io-util",
+    "net",
+    "process",
+    "signal",
+    "sync",
+    "time",
+] }
+tokio-stream = { workspace = true, features = ["net", "sync"] }
+# 健康探测要发 HTTP 请求。只开 rustls：不依赖系统 OpenSSL，镜像里不用装 CA 包
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
+# 前端 dist 编译期嵌进二进制：交付是单个可执行文件，运行时不需要额外的目录
+rust-embed = "8"
+
+[dev-dependencies]
+# 测试里要解开下发的 Any 断言内容
+prost = { workspace = true }
+http-body-util = "0.1"
+# `ServiceExt::oneshot`：路由用例直接把请求喂给 Router
+tower = { version = "0.5", features = ["util"] }
+# 全链路用例：SDK 对着进程内的真 gRPC 面跑注册与配置
+xdsd = { path = "../xdsd-rust" }
+# 审计列表要求显式时间窗口，用例里按当前时间造 RFC3339 边界（不打补丁、不硬编码日期）
+chrono = { version = "0.4", features = ["clock"] }

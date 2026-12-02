@@ -1,0 +1,69 @@
+{
+  "$schema": "https://biomejs.dev/schemas/2.6.8/schema.json",
+
+  "vcs": { "enabled": true, "clientKind": "git", "useIgnoreFile": true },
+
+  "files": {
+    "ignoreUnknown": false,
+    "includes": ["**", "!dist", "!index.html", "!biome.jsonc", "!types/bindings.ts", "!**/*.svg"]
+  },
+
+  "formatter": {
+    "enabled": true,
+    "indentStyle": "space",
+    "indentWidth": 2,
+    "lineWidth": 100
+  },
+
+  "linter": {
+    "enabled": true,
+    "rules": {
+      "preset": "recommended",
+      "correctness": {
+        "noUnusedVariables": { "level": "warn", "fix": "none" }
+      }
+    }
+  },
+
+  "javascript": {
+    "formatter": { "quoteStyle": "double" }
+  },
+
+  "css": {
+    // 识别 Tailwind v4 指令（@theme / @custom-variant / @apply）
+    "parser": { "tailwindDirectives": true },
+    "formatter": {
+      "enabled": true,
+      "indentStyle": "space",
+      "indentWidth": 2,
+      "lineWidth": 100,
+      "quoteStyle": "double"
+    },
+    "linter": { "enabled": true }
+  },
+
+  "overrides": [
+    {
+      // 文案里会出现 `${...}` 形态的**配置语法**（如 `${{ secrets.KEY }}`），
+      // 那是给用户看的原文，不是 JS 模板占位符——这条规则不该管文案内容。
+      "includes": ["src/i18n/locales/**"],
+      "linter": {
+        "rules": { "suspicious": { "noTemplateCurlyInString": "off" } }
+      }
+    },
+    {
+      // `styles/index.css` 里 `.title-*` 的 `!important` 是有意的：arco.css 的 normalize
+      // 是未分层声明（`h1{font-size:2em}`），而 Tailwind 把本文件顶层规则归入
+      // `@layer utilities`——层外赢过层内，只有 important 能反转层顺序。详见该文件注释。
+      "includes": ["src/styles/index.css"],
+      "linter": {
+        "rules": { "complexity": { "noImportantStyles": "off" } }
+      }
+    }
+  ],
+
+  "assist": {
+    "enabled": true,
+    "actions": { "source": { "organizeImports": "on" } }
+  }
+}

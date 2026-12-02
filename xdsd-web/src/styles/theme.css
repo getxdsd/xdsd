@@ -1,0 +1,227 @@
+/**
+ * 主题令牌（亮色 / 暗色）
+ *
+ * 只有三类内容：
+ * 1. CSS 变量：html.dark 整体翻转，切主题零改动
+ * 2. @theme 映射：把变量暴露成 Tailwind 原子类（bg-panel / text-ink-2 / border-line 等）
+ * 3. @theme 常量：不随主题变的圆角与字号阶梯，连行高一起登记
+ *
+ * 约定：组件里不写死颜色，一律用上述原子类或 var(--xxx)。
+ */
+
+/* === 亮色（默认） === */
+:root {
+  --bg-page: #f6f7f9;
+  --bg-panel: #ffffff;
+  --bg-subtle: #f1f3f7;
+  --bg-hover: #f3f5f8;
+
+  --border-color: #e3e6ec;
+  --border-strong: #cbd1db;
+  /* 可交互控件的边界（输入框 / Select / 复选框）：WCAG 1.4.11 要求 ≥3:1，
+     按最不利底色 bg-subtle 取到 3.34:1（panel 上 3.71:1）。
+     border-strong 只有 1.53:1，留作装饰线（滚动条、分隔），不再用于控件。 */
+  --border-control: #7d8595;
+  /* 只用于表格行线与卡片内部分隔：比 border-color 更轻，不参与控件描边 */
+  --border-faint: #eceef2;
+
+  --text-1: #14161a;
+  --text-2: #4a505c;
+  /* 12px 说明文字要过 4.5:1：原 #79808d 约 3.7:1 不达标，这里压到 #6b7280（约 4.9:1） */
+  --text-3: #6b7280;
+
+  --brand: #3b6ef5;
+  --brand-soft: rgb(59 110 245 / 10%);
+  /* brand-soft 底上的文字与链接：纯 brand 在浅底上偏亮，压深一档 */
+  --brand-ink: #2450d8;
+
+  --tone-ok: #10893e;
+  --tone-warn: #a96508;
+  --tone-danger: #cf3327;
+  --tone-idle: #6b7280;
+
+  --tone-ok-soft: rgb(16 137 62 / 10%);
+  --tone-warn-soft: rgb(169 101 8 / 10%);
+  --tone-danger-soft: rgb(207 51 39 / 10%);
+  --tone-idle-soft: rgb(107 114 128 / 12%);
+
+  --sidebar-bg: #f0f2f5;
+  --sidebar-ink: #525f6f;
+  --sidebar-muted: #5f6b79;
+  --sidebar-divider: #dfe3e9;
+  --sidebar-hover: #e9ecf1;
+  --sidebar-selected: #e2e7ee;
+  --sidebar-accent: #2450d8;
+
+  --hero-start: #14294b;
+  --hero-end: #1d4d70;
+  --hero-ink: #f3f7ff;
+  --hero-muted: #c0cde2;
+  --hero-surface: rgb(255 255 255 / 9%);
+  --hero-surface-border: rgb(255 255 255 / 15%);
+  --hero-orbit: rgb(255 255 255 / 8%);
+  --hero-danger: #ffd1cc;
+  --hero-warn: #ffe2aa;
+
+  /* 阴影分级：面板贴地，弹层离地 */
+  --elev-panel: 0 1px 2px rgb(16 24 40 / 4%);
+  --elev-content: 0 10px 28px -10px rgb(16 24 40 / 18%);
+  --elev-pop: 0 8px 24px -4px rgb(16 24 40 / 12%);
+
+  /* 焦点环统一走 brand-soft，避免各组件自带蓝色光晕 */
+  /* 仅柔化作用，**不是**焦点信号：焦点硬信号是 1px brand 边框或 :focus-visible 的 2px outline */
+  --focus-halo: 0 0 0 3px var(--brand-soft);
+
+  /* 登录页装饰网格线 */
+  --grid-line: rgb(0 0 0 / 3%);
+
+  color-scheme: light;
+}
+
+/* === 暗色（html.dark 时整体翻转） === */
+html.dark {
+  --bg-page: #0f1115;
+  --bg-panel: #16191f;
+  --bg-subtle: #1f242d;
+  --bg-hover: #1b2027;
+
+  --border-color: #262b35;
+  --border-strong: #39404d;
+  --border-control: #6b7382;
+  --border-faint: #1e232b;
+
+  --text-1: #edf0f5;
+  --text-2: #b7bfcc;
+  --text-3: #7c8492;
+
+  --brand: #5b8cff;
+  --brand-soft: rgb(91 140 255 / 14%);
+  --brand-ink: #a8c2ff;
+
+  --tone-ok: #3ecf7c;
+  --tone-warn: #f0b429;
+  --tone-danger: #ff6b62;
+  --tone-idle: #7c8492;
+
+  --tone-ok-soft: rgb(62 207 124 / 16%);
+  --tone-warn-soft: rgb(240 180 41 / 16%);
+  --tone-danger-soft: rgb(255 107 98 / 16%);
+  --tone-idle-soft: rgb(124 132 146 / 20%);
+
+  --sidebar-bg: #1c2027;
+  --sidebar-ink: #d7dce4;
+  --sidebar-muted: #aeb7c4;
+  --sidebar-divider: rgb(255 255 255 / 11%);
+  --sidebar-hover: rgb(255 255 255 / 6%);
+  --sidebar-selected: rgb(255 255 255 / 10%);
+  --sidebar-accent: #83a6ff;
+
+  --hero-start: #101b32;
+  --hero-end: #163957;
+  --hero-ink: #edf2ff;
+  --hero-muted: #b6c4dc;
+  --hero-surface: rgb(255 255 255 / 8%);
+  --hero-surface-border: rgb(255 255 255 / 13%);
+  --hero-orbit: rgb(255 255 255 / 7%);
+  --hero-danger: #ffc2bb;
+  --hero-warn: #ffe0a0;
+
+  /* 暗色下贴地阴影反而发脏，只保留弹层投影 */
+  --elev-panel: none;
+  --elev-content: 0 10px 28px -10px rgb(0 0 0 / 48%);
+  --elev-pop: 0 12px 32px rgb(0 0 0 / 50%);
+
+  --grid-line: rgb(255 255 255 / 2%);
+
+  color-scheme: dark;
+}
+
+/* === 映射成 Tailwind 原子类（inline：跟随变量运行时翻转） === */
+@theme inline {
+  --color-page: var(--bg-page);
+  --color-panel: var(--bg-panel);
+  --color-subtle: var(--bg-subtle);
+  --color-hover: var(--bg-hover);
+  --color-line: var(--border-color);
+  --color-line-strong: var(--border-strong);
+  --color-line-control: var(--border-control);
+  --color-line-faint: var(--border-faint);
+  --color-ink-1: var(--text-1);
+  --color-ink-2: var(--text-2);
+  --color-ink-3: var(--text-3);
+  --color-brand: var(--brand);
+  --color-brand-soft: var(--brand-soft);
+  --color-brand-ink: var(--brand-ink);
+  --color-ok: var(--tone-ok);
+  --color-warn: var(--tone-warn);
+  --color-danger: var(--tone-danger);
+  --color-idle: var(--tone-idle);
+  --color-ok-soft: var(--tone-ok-soft);
+  --color-warn-soft: var(--tone-warn-soft);
+  --color-danger-soft: var(--tone-danger-soft);
+  --color-idle-soft: var(--tone-idle-soft);
+
+  /* 注意不能自引用（--shadow-panel: var(--shadow-panel) 会成环），用 --elev-* 作中间变量 */
+  --shadow-panel: var(--elev-panel);
+  --shadow-pop: var(--elev-pop);
+}
+
+/* === 不随主题变的常量：字体、圆角、字号阶梯 === */
+@theme {
+  --font-sans:
+    system-ui, -apple-system, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei",
+    sans-serif;
+  --font-mono:
+    ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
+
+  /* 圆角四档：标签 / 控件 / 面板 / 弹窗 */
+  --radius-tag: 4px;
+  --radius-control: 6px;
+  --radius-panel: 10px;
+  --radius-modal: 12px;
+
+  /* 字号阶梯：行高必须一起登记，否则 text-body 之类不带行高 */
+  --text-micro: 11px;
+  --text-micro--line-height: 16px;
+  --text-meta: 12px;
+  --text-meta--line-height: 18px;
+  --text-body: 13px;
+  --text-body--line-height: 20px;
+  --text-subtitle: 15px;
+  --text-subtitle--line-height: 22px;
+  --text-title: 16px;
+  --text-title--line-height: 24px;
+  --text-display: 20px;
+  --text-display--line-height: 28px;
+}
+
+/* === 主题切换过渡：只在切换那一下挂 html.theme-transition === */
+html.theme-transition,
+html.theme-transition body,
+html.theme-transition * {
+  transition:
+    background-color 0.2s ease,
+    border-color 0.2s ease,
+    color 0.2s ease;
+}
+
+/* === 尊重系统的「减少动态效果」：过渡压到不可见，但保留最终态 === */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0.01ms;
+    transition-delay: 0ms;
+    animation-duration: 0.01ms;
+    animation-delay: 0ms;
+    animation-iteration-count: 1;
+    scroll-behavior: auto;
+  }
+
+  /* 主题切换那条过渡特异性更高，单独再压一次 */
+  html.theme-transition,
+  html.theme-transition body,
+  html.theme-transition * {
+    transition-duration: 0.01ms;
+  }
+}

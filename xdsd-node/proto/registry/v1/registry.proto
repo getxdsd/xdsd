@@ -1,0 +1,91 @@
+// 入网注册：Join 解析空间并执行 selector 准入，Register 由服务端代写实例，
+// Heartbeat 续期实例 TTL，Deregister 立即删除实例。
+syntax = "proto3";
+
+package xdsd.registry.v1;
+
+service Registry {
+  // 解析空间并做准入判定；service 为空时只解析空间。
+  rpc Join(JoinRequest) returns (JoinResponse);
+  // 注册实例：准入判定 + 服务端代写实例数据，返回实例 ID 与 TTL。
+  rpc Register(RegisterRequest) returns (RegisterResponse);
+  // 续期实例 TTL；实例已过期返回 NOT_FOUND，客户端应重新 Register。
+  rpc Heartbeat(HeartbeatRequest) returns (HeartbeatResponse);
+  // 立即注销：删除实例；重复调用安全。
+  rpc Deregister(DeregisterRequest) returns (DeregisterResponse);
+}
+
+message JoinRequest {
+  // 目标空间：名称或 ID；空 = 默认空间。
+  string namespace = 1;
+  // 实例将注册的服务名；空 = 仅解析空间，不做准入判定。
+  string service = 2;
+  // 实例标签，selector 准入判定依据。
+  repeated string tags = 3;
+}
+
+message JoinResponse {
+  // 空间 ID，此后注册、心跳、注销凭它。
+  string namespace_id = 1;
+  // 空间名称，仅用于展示。
+  string namespace_name = 2;
+}
+
+message RegisterRequest {
+  // 目标空间：名称或 ID；空 = 默认空间。
+  string namespace = 1;
+  // 注册的服务名。
+  string service = 2;
+  // 实例 endpoint，格式 `host:port`。
+  string endpoint = 3;
+  // HTTP 健康检查 URL；空 = 不写。
+  string health_check_url = 4;
+  // 实例权重，0 按 1 处理。
+  uint32 weight = 5;
+  // 实例标签，selector 准入与客户端标签寻址的依据。
+  repeated string tags = 6;
+  // 实例的**稳定身份**（Pod 名 / hostname），`[A-Za-z0-9._-]{1,64}`。
+  //
+  // 它是 Redis 里实例键的末段，因此**一个实例只占一个键**：同一个 Pod 重启后
+  // 覆盖同一个键，不会出现「旧实例还在 TTL 里、新实例已经注册」导致拓扑里同时
+  // 有两条的情况。
+  //
+  // **必填**，服务端不做回落：身份是调用方必须知道的事，替它猜（拿 `host:port`
+  // 拼一个）只会在 IP 变化时悄悄换身份，还要为拼出来的值再写一套清洗规则。
+  string instance_key = 7;
+}
+
+message RegisterResponse {
+  string namespace_id = 1;
+  string namespace_name = 2;
+  // 实例身份，心跳与注销凭它（与请求里的 `instance_key` 一致）。
+  string instance_key = 3;
+  // 这一轮的运行标识，每次注册重新生成；只用于事件追溯与日志。
+  // 实例 TTL（秒）；心跳间隔应不大于 TTL 的一半。
+  uint32 ttl_secs = 4;
+  string runtime_id = 5;
+}
+
+message HeartbeatRequest {
+  // Register 返回的空间 ID。
+  string namespace_id = 1;
+  // Register 的服务名。
+  string service = 2;
+  // Register 返回的实例身份。
+  string instance_key = 3;
+}
+
+message HeartbeatResponse {
+  // 实例 TTL（秒）。
+  uint32 ttl_secs = 1;
+}
+
+message DeregisterRequest {
+  // Register 返回的空间 ID；不接受空间名。
+  string namespace_id = 1;
+  string service = 2;
+  // Register 返回的实例身份。
+  string instance_key = 3;
+}
+
+message DeregisterResponse {}

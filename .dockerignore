@@ -1,0 +1,18 @@
+# 镜像上下文只放 Dockerfile 和 CI 产出的 musl 二进制。
+# 下面是允许列表：`*` 已经排除一切，这里再显式写出 target / node_modules，
+# 是为了以后调整白名单时也不会把本地构建缓存误送进 docker context。
+node_modules
+**/node_modules
+target
+**/target
+*
+!Dockerfile
+!dist
+!dist/linux-amd64
+!dist/linux-amd64/xdsd-ctl
+!dist/linux-amd64/xdsd
+!dist/linux-amd64/migration
+!dist/linux-arm64
+!dist/linux-arm64/xdsd-ctl
+!dist/linux-arm64/xdsd
+!dist/linux-arm64/migration

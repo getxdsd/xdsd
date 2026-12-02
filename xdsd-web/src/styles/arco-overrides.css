@@ -1,0 +1,568 @@
+/**
+ * Arco 覆盖层：让组件库与主题令牌共存
+ *
+ * 引入顺序是 theme → tailwind → arco.css → 本文件，同权重时后者生效，所以
+ * **不需要 `!important`**；跨层级的冲突用「多带一层父选择器」提升特异性解决。
+ *
+ * 另外注意：Tailwind v4 把工具类放在 `@layer utilities`，而无层级的 Arco 样式会
+ * 压过工具类。凡是 Arco 自己声明过的属性（颜色、背景、尺寸），统一在这里覆盖，
+ * 组件里只用工具类做布局（flex / gap / 间距），不去跟 Arco 抢同一个属性。
+ */
+
+/* === 1. 主色刻度 === */
+/* Arco 默认 #165DFF 与自绘蓝 #3b6ef5 不是一个色族，不覆盖会出现「主按钮比自绘蓝更艳」。
+   `--primary-*` / `--link-*` 都是 `--arcoblue-*` 的别名，改刻度即可整族对齐。
+   1/2 是浅底，5 是 hover，6 是基色，7 是 active；3/4/8/9/10 一起补齐，避免 hover 时
+   冒出旧色族的中间色。 */
+body {
+  --arcoblue-1: 237, 241, 254;
+  --arcoblue-2: 210, 221, 252;
+  --arcoblue-3: 172, 192, 250;
+  --arcoblue-4: 128, 160, 247;
+  --arcoblue-5: 90, 133, 247;
+  --arcoblue-6: 59, 110, 245;
+  --arcoblue-7: 47, 95, 224;
+  --arcoblue-8: 38, 78, 186;
+  --arcoblue-9: 27, 58, 140;
+  --arcoblue-10: 18, 40, 97;
+}
+
+body[arco-theme="dark"] {
+  --arcoblue-1: 26, 34, 52;
+  --arcoblue-2: 40, 53, 80;
+  --arcoblue-3: 55, 72, 108;
+  --arcoblue-4: 72, 95, 145;
+  --arcoblue-5: 123, 163, 255;
+  --arcoblue-6: 91, 140, 255;
+  --arcoblue-7: 74, 120, 235;
+  --arcoblue-8: 56, 96, 196;
+  --arcoblue-9: 40, 72, 150;
+  --arcoblue-10: 26, 48, 104;
+}
+
+/* === 2. 布局骨架 === */
+/* Sider / Header 的背景与高度由 Arco 的类声明，工具类压不过，只能在这里对齐令牌 */
+.arco-layout {
+  background: var(--bg-page);
+}
+
+.arco-layout-sider {
+  background: var(--bg-panel);
+}
+
+.arco-layout-sider.app-sider {
+  background: var(--sidebar-bg);
+}
+
+.arco-layout-header {
+  height: 56px;
+  background: var(--bg-panel);
+}
+
+.arco-layout-header.app-header {
+  height: 64px;
+  flex: 0 0 64px;
+  background: var(--sidebar-bg);
+  color: var(--sidebar-ink);
+}
+
+.arco-layout-content {
+  background: var(--bg-page);
+}
+
+.arco-layout.app-workspace-layout {
+  min-height: 0;
+  flex: 1 1 auto;
+}
+
+.arco-layout-content.app-content {
+  min-width: 0;
+}
+
+/* === 3. 表格 === */
+/* 表头：浅底、次级墨色、12px、36 高；表体 40 高、行线用 border-faint（比控件描边更轻）。
+   表头和单元格的内边距在 Arco 里由 `-th-item` / `.arco-table-cell` 负责，这里不要再加一层。 */
+.arco-table .arco-table-th {
+  height: 36px;
+  padding: 0;
+  /* 无底色：`bg-subtle` 与行 hover(`--bg-hover`) 只差两阶，带底色的表头会和
+     第一行 hover 融成同一块灰，看起来像表头变高。表头与行由 1px 线分隔。 */
+  background: transparent;
+  color: var(--text-3);
+  font-size: 12px;
+  font-weight: 500;
+  border-top: none;
+  border-bottom: 1px solid var(--border-color);
+}
+
+/* Arco 给单元格内容默认 `word-break: break-all`（逐字符断行），列一紧张就会把
+   「prod」竖排成 p/r/o/d。管理台的字段按整体断行，超长内容由调用方自己截断。 */
+.arco-table .arco-table-cell {
+  word-break: normal;
+  overflow-wrap: break-word;
+}
+
+.arco-table .arco-table-td {
+  height: 40px;
+  background: transparent;
+  color: var(--text-1);
+  border-color: var(--border-faint);
+  border-bottom-color: var(--border-faint);
+  font-size: 13px;
+}
+
+.arco-table .arco-table-tr:hover .arco-table-td {
+  background: var(--bg-hover);
+}
+
+/* 最后一行不再画线：卡片边框已经收尾 */
+.arco-table .arco-table-tr:last-child .arco-table-td {
+  border-bottom: none;
+}
+
+/* 表格本身不要自己的底色，交给外层卡片 */
+.arco-table {
+  background: transparent;
+}
+
+/* === 4. 输入类控件 === */
+.arco-input,
+.arco-input-inner-wrapper,
+.arco-select-view,
+.arco-textarea {
+  background: var(--bg-panel);
+  border-color: var(--border-control);
+}
+
+.arco-input:hover,
+.arco-input-inner-wrapper:hover,
+.arco-select-view:hover,
+.arco-textarea:hover {
+  background: var(--bg-panel);
+  border-color: var(--border-control);
+}
+
+/* 焦点：1px brand 边框是硬信号，brand-soft 3px 只做柔化（单用它在暗底约 1.2:1，看不见） */
+.arco-input:focus,
+.arco-input-focus,
+.arco-input-inner-wrapper:focus-within,
+.arco-input-inner-wrapper-focus,
+.arco-select-view:focus-within,
+.arco-select-view-focus,
+.arco-textarea:focus,
+.arco-textarea-focus {
+  background: var(--bg-panel);
+  border-color: var(--brand);
+  box-shadow: var(--focus-halo);
+}
+
+/* 错误态：上面的 border-color 会把 Arco 自己的红边一起盖掉，这里显式拉回令牌色。
+   焦点光晕同步换成 danger-soft，避免「红边 + 蓝晕」两套信号打架。 */
+/* 用双类复合选择器提到 (0,2,0)，刚好压过 `.arco-input:focus`（同为 (0,2,0) 但更早）；
+   聚焦态再叠一层类到 (0,3,0)，保证「有错又聚焦」时红边不被蓝边顶掉。 */
+.arco-input.arco-input-error,
+.arco-input.arco-input-error:hover,
+.arco-input-inner-wrapper.arco-input-inner-wrapper-error,
+.arco-input-inner-wrapper.arco-input-inner-wrapper-error:hover,
+.arco-select-view.arco-select-view-error,
+.arco-textarea.arco-textarea-error {
+  background: var(--bg-panel);
+  border-color: var(--tone-danger);
+}
+
+.arco-input.arco-input-error:focus,
+.arco-input.arco-input-error.arco-input-focus,
+.arco-input-inner-wrapper.arco-input-inner-wrapper-error:focus-within,
+.arco-input-inner-wrapper.arco-input-inner-wrapper-error.arco-input-inner-wrapper-focus {
+  border-color: var(--tone-danger);
+  box-shadow: 0 0 0 3px var(--tone-danger-soft);
+}
+
+/* 但 input 嵌在 wrapper 里时（`Input.Password`、带前后缀/清空的输入），可见的框是外层
+   wrapper：光晕画在 wrapper 上就够。内层 input 再画一圈会在 wrapper 的 12px 内边距里
+   露出两条粉色竖带——登录页真实 401 态实测（口令框有值→清空→回焦后最明显）。 */
+.arco-input-inner-wrapper .arco-input.arco-input-error,
+.arco-input-inner-wrapper .arco-input.arco-input-error:hover,
+.arco-input-inner-wrapper .arco-input.arco-input-error:focus,
+.arco-input-inner-wrapper .arco-input.arco-input-error.arco-input-focus {
+  box-shadow: none;
+}
+
+/* 表单级错误（`Form.Item validateStatus`）：Arco 用 `-status-error` 前缀给控件整体上淡红底
+   + 透明边，特异性比单类规则高一档。这里按同样结构覆盖，保持「面板底 + 1px 红边」的项目样式。 */
+.arco-form-item-status-error .arco-input:not(.arco-input-disabled),
+.arco-form-item-status-error .arco-input-inner-wrapper:not(.arco-input-inner-wrapper-disabled),
+.arco-form-item-status-error .arco-textarea:not(.arco-textarea-disabled),
+.arco-form-item-status-error .arco-select:not(.arco-select-disabled) .arco-select-view {
+  background: var(--bg-panel);
+  border-color: var(--tone-danger);
+}
+
+.arco-form-item-status-error .arco-input:not(.arco-input-disabled):hover,
+.arco-form-item-status-error
+  .arco-input-inner-wrapper:not(.arco-input-inner-wrapper-disabled):hover,
+.arco-form-item-status-error .arco-textarea:not(.arco-textarea-disabled):hover {
+  background: var(--bg-panel);
+  border-color: var(--tone-danger);
+}
+
+.arco-form-item-status-error .arco-input:focus,
+.arco-form-item-status-error .arco-input-inner-wrapper.arco-input-inner-wrapper-focus {
+  background: var(--bg-panel);
+  border-color: var(--tone-danger);
+  box-shadow: 0 0 0 3px var(--tone-danger-soft);
+}
+
+/* 表单校验文案与 Arco 的 danger 色对齐到项目 tone */
+.arco-form-message {
+  color: var(--tone-danger);
+  font-size: 12px;
+}
+
+/* === 5. 弹层 === */
+/* 真正画边框/投影的是内层 popup；外层 trigger-popup 若也加边框会套出双线 */
+.arco-select-popup,
+.arco-dropdown-menu {
+  background: var(--bg-panel);
+  border: 1px solid var(--border-color);
+  border-radius: 10px;
+  box-shadow: var(--elev-pop);
+}
+
+.arco-trigger-popup {
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+}
+
+.arco-select-popup,
+.arco-dropdown-menu {
+  padding: 4px;
+}
+
+/* 选项：32 高、6 圆角、13px；hover 用通用悬浮色，选中用 brand-soft + brand-ink */
+.arco-select-option,
+.arco-dropdown-menu-item {
+  height: 32px;
+  padding: 0 8px;
+  border-radius: 6px;
+  font-size: 13px;
+  line-height: 32px;
+  color: var(--text-2);
+}
+
+.arco-select-option:hover,
+.arco-select-option-hover,
+.arco-dropdown-menu-item:hover {
+  background: var(--bg-hover);
+  color: var(--text-1);
+}
+
+.arco-select-option-selected,
+.arco-select-option.arco-select-option-selected,
+.arco-dropdown-menu-item.arco-dropdown-menu-item-selected {
+  background: var(--brand-soft);
+  color: var(--brand-ink);
+  font-weight: 500;
+}
+
+/* === 6. 弹窗 === */
+.arco-modal {
+  background: var(--bg-panel);
+  border: 1px solid var(--border-color);
+  border-radius: 12px;
+}
+
+/* 标题与内容自己留白，标题不再带分割线 */
+.arco-modal-header {
+  height: 52px;
+  padding: 0 24px;
+  border-bottom: none;
+}
+
+.arco-modal-body {
+  padding: 8px 24px 20px;
+}
+
+.arco-modal-footer {
+  padding: 0 24px 20px;
+}
+
+.arco-modal-mask {
+  background: rgb(20 24 32 / 40%);
+  backdrop-filter: none;
+}
+
+body[arco-theme="dark"] .arco-modal-mask {
+  background: rgb(0 0 0 / 55%);
+}
+
+/* === 7. 侧栏菜单 === */
+.arco-layout-sider .arco-menu {
+  background: transparent;
+}
+
+/* 导航项 36px 是有意与控件档（28/32）区分的：左栏是导航列表不是按钮组，
+   统一成 28 会让侧栏显得局促。 */
+.arco-menu .arco-menu-item {
+  height: 36px;
+  margin: 0 8px;
+  padding: 0 12px;
+  background: transparent;
+  border-radius: 6px;
+  color: var(--text-2);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 36px;
+}
+
+.arco-menu .arco-menu-item:hover {
+  background: var(--bg-hover);
+  color: var(--text-1);
+}
+
+/* 选中：brand-soft 底 + 左侧 2×16 竖条（垂直居中） */
+.arco-menu .arco-menu-item.arco-menu-selected {
+  position: relative;
+  background: var(--brand-soft);
+  color: var(--text-1);
+  font-weight: 600;
+}
+
+.arco-menu .arco-menu-item.arco-menu-selected::before {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 8px;
+  width: 2px;
+  height: 16px;
+  border-radius: 4px;
+  background: var(--brand);
+  transform: translateY(-50%);
+}
+
+/* 禁用项：用墨色区分而不是整体降透明度（降透明度会连圆点一起糊掉） */
+.arco-menu .arco-menu-item.arco-menu-disabled,
+.arco-menu .arco-menu-item.arco-menu-disabled:hover {
+  background: transparent;
+  color: var(--text-3);
+  cursor: not-allowed;
+  opacity: 1;
+}
+
+/* === 8. 空状态 === */
+/* 主路径用 noDataElement 自绘；这里只是兜底，避免 Arco 插画突然出现 */
+.arco-empty-image {
+  display: none;
+}
+
+/* === 9. 详情列表 === */
+.arco-descriptions-item-label {
+  color: var(--text-3);
+  font-size: 12px;
+}
+
+.arco-descriptions-item-value {
+  color: var(--text-1);
+  font-size: 13px;
+}
+
+/* === 10. 表单 === */
+.arco-form .arco-form-item {
+  margin-bottom: 16px;
+}
+
+.arco-form-label-item > label {
+  color: var(--text-2);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+/* Tailwind preflight 把 svg 设成块级；Arco 的必填星号是 `<strong><svg>` 的行内结构，
+   块级化后会独占一行，把「*」和标签拆成两行。 */
+.arco-form-label-item .arco-form-item-symbol svg {
+  display: inline;
+  vertical-align: -0.125em;
+}
+
+/* === 11. 文本按钮（偏好控件 / 退出） === */
+/* Arco 文本按钮默认带主色，这里收敛成次级墨色 + 通用悬浮底 */
+.arco-btn-text.pref-btn,
+.arco-btn-text.ghost-btn {
+  color: var(--text-2);
+}
+
+.arco-btn-text.pref-btn:hover,
+.arco-btn-text.ghost-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text-1);
+}
+
+/* 图标按钮的图标固定 16（不受按钮尺寸档位影响，28 和 32 的按钮里都用同一支图标） */
+.pref-btn .arco-icon {
+  font-size: 16px;
+}
+
+/* === 12. 暗色复查 === */
+/* Arco 暗色有自己的一套 fill 变量，会和项目令牌打架，逐个把底色/描边拉回来 */
+body[arco-theme="dark"] .arco-table .arco-table-th {
+  background: transparent;
+  border-color: var(--border-color);
+}
+
+body[arco-theme="dark"] .arco-table .arco-table-tr .arco-table-td {
+  background: transparent;
+  border-color: var(--border-faint);
+}
+
+body[arco-theme="dark"] .arco-table .arco-table-tr:hover .arco-table-td {
+  background: var(--bg-hover);
+}
+
+/* 双类写法把特异性提到 (0,3,1)：暗色复查排在表单错误态（(0,3,0)）之后，
+   不抬高就会被 lint 判成「特异性倒挂」 */
+body[arco-theme="dark"] .arco-input.arco-input,
+body[arco-theme="dark"] .arco-input-inner-wrapper.arco-input-inner-wrapper,
+body[arco-theme="dark"] .arco-select-view.arco-select-view,
+body[arco-theme="dark"] .arco-textarea.arco-textarea {
+  background: var(--bg-panel);
+  color: var(--text-1);
+}
+
+/* 暗色段**不需要**复查 `border-color`：`--border-control` 本身有暗色值，基础规则
+   （第 4 节）就能生效。实测（删掉复查与下面那批状态恢复规则之后）：
+   - 暗色默认边框仍是 rgb(107,115,130)；
+   - 暗色 focus 仍是 rgb(91,140,255) + brand-soft 光晕；
+   - 暗色 error 仍是 rgb(255,107,98) + danger-soft 光晕（error 自身 (0,3,0) 已够用）。
+   曾经这里有一条 `border-color: var(--border-control)`，特异性 (0,3,1) 会把
+   focus 与 error 一起盖成中灰（暗色下焦点只剩约 1.2:1 的柔晕）。删掉后状态自然正确，
+   所以也**不要**再加「按同一特异性恢复状态色」那种补丁——那会开启特异性竞赛。
+   什么时候可能需要回来：`arco.css` 纳入 `layer(vendor)` 之后重新验一遍。 */
+
+/* 内层 input 一律不画光晕——可见的框永远是外层 wrapper。
+   上面那两条暗色 `:focus` 规则选中的是 `.arco-input`，会连**内层** input 一起画
+   （特异性 (0,4,1)，压过前面 `:164` 那条 (0,4,0)），暗色下就会在框内露出一条竖带：
+   亮色实测 `innerBoxShadow: none`，暗色实测 `innerBoxShadow: rgba(91,140,255,0.14) 0 0 0 3px`。
+   这里抬到 (0,5,1) 并排在暗色块之后，把内层收干净；只在 wrapper 里的 input 收，
+   裸 `.arco-input`（自己就是可见框）不受影响。 */
+body[arco-theme] .arco-input-inner-wrapper .arco-input.arco-input,
+body[arco-theme] .arco-input-inner-wrapper .arco-input.arco-input:hover,
+body[arco-theme] .arco-input-inner-wrapper .arco-input.arco-input:focus,
+body[arco-theme] .arco-input-inner-wrapper .arco-input.arco-input.arco-input-focus,
+body[arco-theme] .arco-input-inner-wrapper .arco-input.arco-input-error,
+body[arco-theme] .arco-input-inner-wrapper .arco-input.arco-input-error:hover,
+body[arco-theme] .arco-input-inner-wrapper .arco-input.arco-input-error:focus {
+  box-shadow: none;
+}
+
+/* 禁用态：只给「底色差 + 文字灰」——这是非活动控件仅有的两个可感知载体
+   （cursor 只对鼠标用户存在；"无 hover 反馈"是缺席、不是信号）。
+   不给边框：`--border-faint` 压在 bg-subtle 上只有 1.04:1，等于画一条看不见的边。
+   特异性与暗色复查同为 (0,3,1)，靠排在它后面生效；亮色同样命中（body 恒有 arco-theme）。 */
+body[arco-theme] .arco-input.arco-input.arco-input-disabled,
+body[arco-theme]
+  .arco-input-inner-wrapper.arco-input-inner-wrapper.arco-input-inner-wrapper-disabled,
+body[arco-theme] .arco-select-view.arco-select-view.arco-select-view-disabled,
+body[arco-theme] .arco-textarea.arco-textarea.arco-textarea-disabled {
+  background: var(--bg-subtle);
+  color: var(--text-3);
+}
+
+body[arco-theme="dark"] .arco-select-popup,
+body[arco-theme="dark"] .arco-dropdown-menu {
+  background: var(--bg-panel);
+  border-color: var(--border-color);
+}
+
+/* === 13. 登录页「记住我」 === */
+/* 全工程只有登录页用 Checkbox（其余页面只有单 select / menu / table），
+   所以直接改全局类，不加作用域前缀。
+   目标：方框是面板上的一个 16px 仪器方块，而不是 Arco 默认的 14px 圆角块。 */
+
+/* --- 13.1 表单垂直节奏 --- */
+/* Arco 的 `Form` 是 `display: flex; flex-direction: column`，**不会发生外边距合并**：
+   间距按「谁带」逐项算，不会被相邻元素的 margin 吸收。
+
+   还有一处必须先补才拿得到 20px：`arco.css` 内置的 normalize 有一条无层级的
+   `button { margin: 0 }`，无层级声明压得过 Tailwind 的 `@layer utilities`——
+   `<button>` 上的 `mt-*` / `mb-*` 在这个工程里永远不生效。 */
+.arco-form .arco-btn-long[type="submit"] {
+  /* 与登录页按钮的 `mt-5` 同值；也是全工程唯一一处长提交按钮 */
+  margin-top: 20px;
+}
+
+/* --- 13.2 复选框外观 --- */
+.arco-checkbox {
+  /* Arco 默认 inline-block，靠 `vertical-align: middle` 对基线，13px 文字下会差半像素；
+     改成 flex 才能让 16px 方框与 20px 行高的文字真正垂直居中 */
+  display: inline-flex;
+  align-items: center;
+  padding-left: 0;
+}
+
+.arco-checkbox > .arco-checkbox-text {
+  margin-left: 8px;
+  color: var(--text-2);
+  font-size: var(--text-body);
+  line-height: 20px;
+}
+
+/* Arco 给 14px 方框校过 -0.09em 的上移，flex 居中后这层偏移要归零
+   （方框本身 `position: relative` 无内偏移，所以偏移量挂在 wrapper 上才有效） */
+.arco-checkbox .arco-checkbox-mask-wrapper {
+  top: 0;
+}
+
+.arco-checkbox .arco-checkbox-mask {
+  width: 16px;
+  height: 16px;
+  /* 4px：方框比控件（6px）小一档，跟标签同档 */
+  /* 控件边界统一用 --border-control（亮 3.34:1 / 暗 3.26:1，按最不利底色 bg-subtle 取）：
+     方框是复选框唯一的识别信号，WCAG 1.4.11 要求非文本对比 ≥3:1。 */
+  border: 1px solid var(--border-control);
+  border-radius: 4px;
+  background: var(--bg-panel);
+}
+
+/* Arco 的勾号是填充路径（fill=currentColor），描边加粗（stroke-width）对它无效；
+   16px 方框里要够醒目只能放大图标本身——默认 8px 是按 14px 方框配的 */
+.arco-checkbox .arco-checkbox-mask-icon {
+  width: 10px;
+}
+
+.arco-checkbox:hover .arco-checkbox-mask {
+  border-color: var(--brand);
+}
+
+/* Arco 在悬浮、以及键盘聚焦时会在方框后铺一层 24px 的灰圆（它自己的 --color-fill-2，
+   和项目令牌不是一套），在这块面板上像个突兀的圆点。
+   悬浮信号由上面的 brand 描边承担、焦点信号由下面的 focus-halo 承担，这层圆一并关掉。 */
+.arco-checkbox:hover .arco-checkbox-icon-hover::before,
+.arco-checkbox > input[type="checkbox"]:focus-visible + .arco-checkbox-icon-hover::before {
+  background-color: transparent;
+}
+
+.arco-checkbox.arco-checkbox-checked .arco-checkbox-mask {
+  background: var(--brand);
+  border-color: var(--brand);
+}
+
+.arco-checkbox.arco-checkbox-checked .arco-checkbox-mask-icon {
+  color: #fff;
+}
+
+body[arco-theme="dark"] .arco-checkbox.arco-checkbox-checked .arco-checkbox-mask-icon {
+  /* 暗色主色 #5b8cff 上白勾只有 3.2:1，用近黑勾才够 */
+  color: #0f1115;
+}
+
+/* 真焦点落在视觉上隐藏的 input 上（label 只是触发器），所以 :focus-visible 必须挂在 input 上，
+   再用相邻兄弟选择器把焦点信号画到方框上——挂在 label 上永远不会命中。
+   信号组合跟输入框一致（令牌注释里写明 --focus-halo 只做柔化，硬信号是 1px brand 描边）。 */
+.arco-checkbox
+  > input[type="checkbox"]:focus-visible
+  + .arco-checkbox-icon-hover
+  .arco-checkbox-mask {
+  border-color: var(--brand);
+  box-shadow: var(--focus-halo);
+}

@@ -16,11 +16,18 @@ target/
 Thumbs.db
 .DS_Store
 
-/todo.md
 /AGENTS.md
 /legacy
+/docs
 
 # Node
 node_modules/
 npm-debug.log*
+xdsd-node/package-lock.json
 
+# release 工作流在仓库根目录产生的临时产物
+/dist/
+/release/
+/release-notes.md
+
+/.dev.env

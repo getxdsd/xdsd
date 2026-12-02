@@ -6,8 +6,8 @@ xdsd 控制面进程。
 |---|---|---|
 | gRPC（ADS + Registry） | 15000 | 常开 |
 | 管理 HTTP API | 15001 | 常开 |
-| 指标 | 9100 | 常开 |
-| 内嵌 Web UI + `/ws` | 15001（同管理面） | `--ui` |
+| 指标 + 徽章（`/metrics`、`/badge/*`） | 9100 | 常开 |
+| 内嵌 Web UI + `/ws` | 15001（同管理） | `--ui` |
 
 ```bash
 xdsd-ctl          # gRPC + 管理 API + 指标

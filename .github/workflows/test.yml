@@ -1,0 +1,74 @@
+name: ci
+
+# 只跑"能在干净机器上跑出确定结论"的东西：
+# - Rust 工作区：格式化 + 全量测试（真 PG + 真 Redis，不给内存替身）
+# - 前端不在这里：它的依赖与构建产物由自己的工具链管，塞进同一个 workflow
+#   只会让缓存互相拖累
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+  # 测试对时间的断言全部按 UTC 写；宿主机时区不该参与
+  TZ: UTC
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        # 18 才有内置的 uuidv7()：迁移里直接用了它，低版本跑不起来
+        image: postgres:18
+        env:
+          POSTGRES_USER: xdsd
+          POSTGRES_PASSWORD: xdsd
+          POSTGRES_DB: xdsd
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U xdsd -d xdsd"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+      redis:
+        image: redis:7
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+
+    env:
+      DATABASE_URL: postgres://xdsd:xdsd@127.0.0.1:5432/xdsd
+      REDIS_URL: redis://127.0.0.1:6379/0
+
+    steps:
+      - uses: actions/checkout@v4
+
+      # build.rs 构建时调 protoc 生成；这步也是下面「生成结果同步」的前置
+      - name: 安装 protoc
+        run: sudo apt-get update && sudo apt-get install -y protobuf-compiler
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: 格式化
+        run: cargo fmt --all --check
+
+      # build.rs 会把生成结果写回 src/generated：提交的副本与 proto 不一致时，
+      # 这次构建就会改脏工作区，这条 diff 检查负责把它拦下来
+      - name: 生成结果与 proto 同步
+        run: |
+          cargo check --locked -p xdsd-proto
+          git diff --exit-code -- xdsd-proto/src/generated
+
+      # 集成测试共享同一个库与 Redis：并发跑会互踩（迁移锁、同名键），必须串行
+      - name: 测试
+        run: cargo test --locked --workspace --all-targets -- --test-threads=1
