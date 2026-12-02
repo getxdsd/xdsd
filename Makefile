@@ -31,12 +31,12 @@ test-core:
 # 串行运行，避免测试用例并发占用 PostgreSQL、Redis 与进程 fd 配额
 test-store:
 	@echo '==> xdsd-store'
-	@DATABASE_URL=postgres://xdsd:xdsd@127.0.0.1:5432/xdsd-test REDIS_URL=redis://127.0.0.1:6379/1 cargo test -p xdsd-store
+	@DATABASE_URL=postgres://xdsd:xdsd@127.0.0.1:5432/xdsd-test REDIS_URL=redis://127.0.0.1:6379/1 cargo test -p xdsd-store -- --test-threads=1
 
 # xdsd-ctl: redaction, summary, gRPC registry flow
 test-ctl:
 	@echo '==> xdsd-ctl'
-	@DATABASE_URL=postgres://xdsd:xdsd@127.0.0.1:5432/xdsd-test REDIS_URL=redis://127.0.0.1:6379/1 cargo test -p xdsd-ctl
+	@DATABASE_URL=postgres://xdsd:xdsd@127.0.0.1:5432/xdsd-test REDIS_URL=redis://127.0.0.1:6379/1 cargo test -p xdsd-ctl -- --test-threads=1
 
 # migration: migration crate
 test-migration:

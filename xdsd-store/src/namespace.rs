@@ -74,8 +74,6 @@ pub async fn create(
 ///
 /// 空间级判定只认空间绑定（系统级角色不参与），所以不自动绑的话，建完空间连
 /// 自己都进不去——「谁建谁管」，一步到位，省掉运维手工 grant。
-///
-
 #[allow(clippy::too_many_arguments)]
 async fn create_inner(
     db: &DatabaseConnection,

@@ -78,7 +78,7 @@ fn store_error(err: policy::Error, action: &str) -> Response {
             (StatusCode::INTERNAL_SERVER_ERROR, "store_error")
         }
     };
-    error_response(status, code, &err.to_string())
+    error_response(status, code, err.to_string())
 }
 
 /// `GET /api/v1/namespaces/{ns}/policies`：默认不含已软删的。
@@ -173,7 +173,7 @@ pub async fn publish(
             return error_response(
                 StatusCode::BAD_REQUEST,
                 "unknown_service",
-                &format!(
+                format!(
                     "这些服务不在本空间（策略只能匹配同空间服务）：{}",
                     missing.join(", ")
                 ),
@@ -467,5 +467,5 @@ fn service_error(err: service::Error, action: &str) -> Response {
             (StatusCode::INTERNAL_SERVER_ERROR, "store_error")
         }
     };
-    error_response(status, code, &err.to_string())
+    error_response(status, code, err.to_string())
 }

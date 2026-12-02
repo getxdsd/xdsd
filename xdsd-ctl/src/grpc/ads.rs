@@ -5,9 +5,12 @@
 
 use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
 
 use envoy_types::pb;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
+use tokio::time::Instant;
 use tokio_stream::StreamExt;
 use tokio_stream::wrappers::ReceiverStream;
 use tonic::{Request, Response, Status, Streaming};
@@ -19,6 +22,7 @@ use xdsd_store::namespace;
 
 use super::super::metrics::Metrics;
 use super::super::xds::{Hub, PushGate, PushRecorder};
+use crate::xds::push::kind_of;
 
 /// `node.metadata` 里承载空间标识的字段。
 pub const NAMESPACE_METADATA_KEY: &str = "namespace";
@@ -33,6 +37,13 @@ pub struct AdsService {
     gate: Arc<PushGate>,
     metrics: Arc<Metrics>,
     recorder: PushRecorder,
+    /// 进程停机信号。收到后每条 ADS 流主动结束，交给 gRPC 面按 grace 收尾。
+    shutdown: Option<watch::Receiver<bool>>,
+    /// 0 = 不限；全局并发 ADS 流上限（不区分连接）。
+    max_streams: usize,
+    active_streams: Arc<AtomicUsize>,
+    /// `None` = 不超时；超时后主动结束流，让客户端重连。
+    idle_timeout: Option<Duration>,
 }
 
 impl AdsService {
@@ -49,7 +60,35 @@ impl AdsService {
             gate,
             metrics,
             recorder,
+            shutdown: None,
+            max_streams: 0,
+            active_streams: Arc::new(AtomicUsize::new(0)),
+            idle_timeout: None,
         }
+    }
+
+    /// 挂上停机信号；测试里不调用，等价于永不主动结束流。
+    pub fn with_shutdown(mut self, shutdown: watch::Receiver<bool>) -> Self {
+        self.shutdown = Some(shutdown);
+        self
+    }
+
+    /// 全局并发流上限与空闲超时。`max_streams = 0` / `idle_timeout = None` 表示不限。
+    pub fn with_limits(mut self, max_streams: usize, idle_timeout: Option<Duration>) -> Self {
+        self.max_streams = max_streams;
+        self.idle_timeout = idle_timeout;
+        self
+    }
+}
+
+/// 并发流计数守卫：流任务结束（含 panic）时把名额还回去。
+struct StreamLimitGuard {
+    active: Arc<AtomicUsize>,
+}
+
+impl Drop for StreamLimitGuard {
+    fn drop(&mut self) {
+        self.active.fetch_sub(1, Ordering::AcqRel);
     }
 }
 
@@ -69,6 +108,20 @@ impl pb::envoy::service::discovery::v3::aggregated_discovery_service_server::Agg
         // 凭证在图层里已经验过，这里只取结果：绑定的空间就是这条流的归属
         let caller = super::auth::caller(&request);
         let inbound = request.into_inner();
+
+        // 全局限流：超过上限直接拒绝，不把任务堆进内存。
+        let limit_guard = if self.max_streams > 0 {
+            let current = self.active_streams.fetch_add(1, Ordering::AcqRel);
+            if current >= self.max_streams {
+                self.active_streams.fetch_sub(1, Ordering::AcqRel);
+                return Err(Status::resource_exhausted("ADS 并发流已达上限"));
+            }
+            Some(StreamLimitGuard {
+                active: Arc::clone(&self.active_streams),
+            })
+        } else {
+            None
+        };
         let (tx, rx) = mpsc::channel(STREAM_BUFFER);
 
         let db = self.db.clone();
@@ -76,8 +129,24 @@ impl pb::envoy::service::discovery::v3::aggregated_discovery_service_server::Agg
         let gate = self.gate.clone();
         let metrics = self.metrics.clone();
         let recorder = self.recorder.clone();
+        let shutdown = self.shutdown.clone();
+        let idle_timeout = self.idle_timeout;
         tokio::spawn(async move {
-            if let Err(status) = serve(caller, inbound, &tx, db, hub, gate, metrics, recorder).await {
+            let _limit_guard = limit_guard;
+            if let Err(status) = serve(
+                caller,
+                inbound,
+                &tx,
+                db,
+                hub,
+                gate,
+                metrics,
+                recorder,
+                shutdown,
+                idle_timeout,
+            )
+            .await
+            {
                 // 流已建立，错误只能从响应流里交给客户端
                 let _ = tx.send(Err(status)).await;
             }
@@ -108,6 +177,8 @@ async fn serve(
     gate: Arc<PushGate>,
     metrics: Arc<Metrics>,
     recorder: PushRecorder,
+    mut shutdown: Option<watch::Receiver<bool>>,
+    idle_timeout: Option<Duration>,
 ) -> Result<(), Status> {
     let Some(first) = inbound.next().await else {
         return Ok(()); // 建流后一个请求都没发就断开
@@ -163,9 +234,34 @@ async fn serve(
     // 解除暂停时收到信号：重算一次，版本没变的流不会重复下发
     let mut resumed = gate.subscribe();
     let mut next = Some(first);
+    let idle_window = idle_timeout.unwrap_or(Duration::from_secs(3600));
+    let idle = tokio::time::sleep(idle_window);
+    tokio::pin!(idle);
 
     loop {
+        if let Some(timeout) = idle_timeout {
+            idle.as_mut().reset(Instant::now() + timeout);
+        }
         tokio::select! {
+
+            // 停机：主动结束流，让 tonic 的 graceful shutdown 能真正收敛。
+            _ = async {
+                match shutdown.as_mut() {
+                    Some(rx) => {
+                        let _ = rx.wait_for(|value| *value).await;
+                    }
+                    None => std::future::pending::<()>().await,
+                }
+            } => {
+                debug!("收到停机信号，结束 ADS 流");
+                return Ok(());
+            }
+            // 空闲超时只回收「既没请求、也没资源变更」的流；拓扑稳定时安静客户端
+            // 会被周期性断开，所以默认值必须足够大（3600s），0 可关闭。
+            _ = &mut idle, if idle_timeout.is_some() => {
+                debug!("ADS 流空闲超时，结束");
+                return Ok(());
+            }
             incoming = async { match next.take() { Some(request) => Some(Ok(request)), None => inbound.next().await } } => {
                 let Some(request) = incoming else {
                     return Ok(()); // 客户端关闭
@@ -214,6 +310,7 @@ async fn serve(
                 match state.on_resources_changed(hub.as_ref()) {
                     Ok(responses) => {
                         for response in responses {
+                            record_response_bytes(&metrics, &response);
                             if tx.send(Ok(response)).await.is_err() {
                                 return Ok(());
                             }
@@ -248,6 +345,7 @@ async fn serve(
                 match state.on_resources_changed(hub.as_ref()) {
                     Ok(responses) => {
                         for response in responses {
+                            record_response_bytes(&metrics, &response);
                             if tx.send(Ok(response)).await.is_err() {
                                 return Ok(()); // 客户端已经走了
                             }
@@ -275,6 +373,16 @@ enum Emitted {
     Close { reason: String },
 }
 
+/// 记录一次响应的资源字节数；只按 type_url 聚合，避免空间基数放大时序。
+fn record_response_bytes(metrics: &Metrics, response: &DiscoveryResponse) {
+    let bytes = response
+        .resources
+        .iter()
+        .map(|resource| resource.value.len() as u64)
+        .sum();
+    metrics.record_response_bytes(kind_of(&response.type_url), bytes);
+}
+
 /// 把状态机结论落成响应。
 async fn emit(
     action: Action,
@@ -284,6 +392,7 @@ async fn emit(
     match action {
         Action::Ignore => Ok(Emitted::Continue),
         Action::Respond(response) => {
+            record_response_bytes(metrics, &response);
             if tx.send(Ok(response)).await.is_err() {
                 return Ok(Emitted::Stop);
             }

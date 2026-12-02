@@ -592,8 +592,10 @@ fn default_max_redirects() -> u32 {
 /// HTTP 方法。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "UPPERCASE")]
+#[derive(Default)]
 pub enum Method {
     Get,
+    #[default]
     Post,
     Put,
 }
@@ -605,12 +607,6 @@ impl Method {
             Method::Post => "POST",
             Method::Put => "PUT",
         }
-    }
-}
-
-impl Default for Method {
-    fn default() -> Self {
-        Method::Post
     }
 }
 

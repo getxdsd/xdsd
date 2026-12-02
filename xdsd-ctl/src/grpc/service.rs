@@ -211,12 +211,6 @@ async fn record_lifecycle(
 impl RegistryApi for RegistryService {
     async fn join(&self, request: Request<JoinRequest>) -> Result<Response<JoinResponse>, Status> {
         let caller = super::auth::caller(&request);
-        // 调用方地址：只在注册落档时记一笔，用于「这个实例是从哪儿来的」。
-        // 取不到就是空串，不影响注册
-        let client_addr = request
-            .remote_addr()
-            .map(|addr| addr.ip().to_string())
-            .unwrap_or_default();
         let req = request.into_inner();
         // 入网就是「定归属」的时刻：客户端只上报标签，落哪个空间由 selector 决定。
         // 归属一旦返回，客户端后续注册必须带上 namespace_id，不再重新判定。
@@ -333,12 +327,6 @@ impl RegistryApi for RegistryService {
         request: Request<HeartbeatRequest>,
     ) -> Result<Response<HeartbeatResponse>, Status> {
         let caller = super::auth::caller(&request);
-        // 调用方地址：只在注册落档时记一笔，用于「这个实例是从哪儿来的」。
-        // 取不到就是空串，不影响注册
-        let client_addr = request
-            .remote_addr()
-            .map(|addr| addr.ip().to_string())
-            .unwrap_or_default();
         let req = request.into_inner();
         // 心跳与注销按 namespace_id 定位，只做一致性校验：令牌不能替别的空间续命
         caller.enforce(&req.namespace_id)?;
@@ -380,12 +368,6 @@ impl RegistryApi for RegistryService {
         request: Request<DeregisterRequest>,
     ) -> Result<Response<DeregisterResponse>, Status> {
         let caller = super::auth::caller(&request);
-        // 调用方地址：只在注册落档时记一笔，用于「这个实例是从哪儿来的」。
-        // 取不到就是空串，不影响注册
-        let client_addr = request
-            .remote_addr()
-            .map(|addr| addr.ip().to_string())
-            .unwrap_or_default();
         let req = request.into_inner();
         caller.enforce(&req.namespace_id)?;
         let removed = {

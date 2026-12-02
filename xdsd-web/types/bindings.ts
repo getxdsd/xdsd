@@ -1269,6 +1269,18 @@ export type PushStatView = {
 };
 
 /**
+ * 一条资源构建质量计数。
+ */
+export type QualityStatView = {
+  namespaceId: string;
+  /**
+   * `invalidEndpoints` / `duplicateEndpoints` / `tagVariantsTruncated` / `nameCollisions`
+   */
+  kind: string;
+  count: number;
+};
+
+/**
  * `POST /auth/totp/recovery`：重新生成恢复码（旧的一批立刻作废）。
  */
 export type RegenerateRecoveryRequest = { password: string; code: string };
@@ -1715,6 +1727,10 @@ export type StatsView = {
    * 错误计数（按类别 / 代码 / 位置 / 空间）
    */
   errors: Array<ErrorStatView>;
+  /**
+   * 资源构建质量计数（按空间与问题类型）
+   */
+  quality: Array<QualityStatView>;
 };
 
 /**

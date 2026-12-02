@@ -157,13 +157,10 @@ async fn window_totals(
         }
     };
     // 天表按 service_id 关联：先用名字换 id，服务不存在就是「没有观测」
-    let Some(record) = xdsd_store::service::find(ctx.db(), namespace_id, service)
+    let record = xdsd_store::service::find(ctx.db(), namespace_id, service)
         .await
         .ok()
-        .flatten()
-    else {
-        return None;
-    };
+        .flatten()?;
 
     let mut rows = match xdsd_store::availability::window(
         ctx.db(),

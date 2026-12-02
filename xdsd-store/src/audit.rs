@@ -450,7 +450,7 @@ pub async fn list(db: &DatabaseConnection, filter: &Filter) -> Result<(Vec<Recor
         clauses.push(format!(r#""created_at" <= ${}::timestamptz"#, params.len()));
     }
     if let Some(query) = &filter.query {
-        params.push(format!("%{}%", query.replace('%', "").replace('_', "")).into());
+        params.push(format!("%{}%", query.replace(['%', '_'], "")).into());
         let idx = params.len();
         clauses.push(format!(
             r#"("actor"::text ILIKE ${idx} OR "action" ILIKE ${idx}

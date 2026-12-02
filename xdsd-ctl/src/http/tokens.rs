@@ -85,7 +85,7 @@ pub async fn issue(State(ctx): State<Ctx>, Path(ns): Path<String>, request: Requ
                     return error_response(
                         StatusCode::BAD_REQUEST,
                         "invalid_body",
-                        &format!("请求体不是合法的 JSON：{err}"),
+                        format!("请求体不是合法的 JSON：{err}"),
                     );
                 }
             },
@@ -93,7 +93,7 @@ pub async fn issue(State(ctx): State<Ctx>, Path(ns): Path<String>, request: Requ
                 return error_response(
                     StatusCode::BAD_REQUEST,
                     "invalid_body",
-                    &format!("读取请求体失败：{err}"),
+                    format!("读取请求体失败：{err}"),
                 );
             }
         };

@@ -57,7 +57,7 @@ fn internal(err: impl std::fmt::Display, what: &str) -> Response {
     error_response(
         StatusCode::INTERNAL_SERVER_ERROR,
         "internal",
-        &format!("{what}失败"),
+        format!("{what}失败"),
     )
 }
 
@@ -80,14 +80,14 @@ fn normalize(policies: &[PolicyRule]) -> Result<Vec<(String, String)>, Response>
             return Err(error_response(
                 StatusCode::BAD_REQUEST,
                 "system_only_object",
-                &format!("{obj} 是系统级权限，不能配给空间角色"),
+                format!("{obj} 是系统级权限，不能配给空间角色"),
             ));
         }
         if act != "*" && !rbac::ACTIONS.contains(&act) {
             return Err(error_response(
                 StatusCode::BAD_REQUEST,
                 "invalid_action",
-                &format!(
+                format!(
                     "不认识的动作 {act}（可用：{} 或 *）",
                     rbac::ACTIONS.join(" / ")
                 ),

@@ -288,10 +288,10 @@ impl Ctx {
         subject: Option<&str>,
         action: &'static str,
     ) {
-        if let Some(publisher) = self.config_events.as_ref() {
-            if let Err(err) = publisher.publish(namespace_id).await {
-                tracing::warn!(error = %err, namespace = %namespace_id, "配置变更事件发布失败，订阅方将靠定时兜底收敛");
-            }
+        if let Some(publisher) = self.config_events.as_ref()
+            && let Err(err) = publisher.publish(namespace_id).await
+        {
+            tracing::warn!(error = %err, namespace = %namespace_id, "配置变更事件发布失败，订阅方将靠定时兜底收敛");
         }
         self.webhooks
             .notify(

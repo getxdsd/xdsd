@@ -396,7 +396,7 @@ fn inject_headers(request: &mut CurlRequest, secret: &str, kind: EventKind, deli
 
 /// 跑一次 curl。请求体走 stdin（不出现在进程参数里），`--write-out
 /// %{http_code}` 带回状态码。
-async fn run_curl(mut request: CurlRequest, kind: EventKind) -> CurlOutcome {
+async fn run_curl(request: CurlRequest, _kind: EventKind) -> CurlOutcome {
     let mut child = match tokio::process::Command::new("curl")
         .args(webhook::curl_args(&request))
         .stdin(std::process::Stdio::piped())
@@ -408,10 +408,10 @@ async fn run_curl(mut request: CurlRequest, kind: EventKind) -> CurlOutcome {
         Err(err) => return CurlOutcome::Failed(format!("curl 启动失败: {err}")),
     };
     let body = request.body.clone().unwrap_or_default();
-    if let Some(mut stdin) = child.stdin.take() {
-        if let Err(err) = stdin.write_all(body.as_bytes()).await {
-            tracing::debug!(error = %err, "curl stdin 写入失败（对端可能提前退出）");
-        }
+    if let Some(mut stdin) = child.stdin.take()
+        && let Err(err) = stdin.write_all(body.as_bytes()).await
+    {
+        tracing::debug!(error = %err, "curl stdin 写入失败（对端可能提前退出）");
     }
     let output = match child.wait_with_output().await {
         Ok(output) => output,

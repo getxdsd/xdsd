@@ -104,7 +104,7 @@ pub async fn create(
             error_response(StatusCode::CONFLICT, "duplicate_nickname", "昵称已存在")
         }
         Err(auth::Error::Invalid(invalid)) => {
-            error_response(StatusCode::BAD_REQUEST, "invalid", &invalid.to_string())
+            error_response(StatusCode::BAD_REQUEST, "invalid", invalid.to_string())
         }
         Err(err) => {
             tracing::error!(error = %err, "建账号失败");
@@ -126,7 +126,7 @@ pub async fn set_password(
     match auth::set_password(ctx.db(), &actor.audit_meta(), &user.id, &body.password).await {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(auth::Error::Invalid(invalid)) => {
-            error_response(StatusCode::BAD_REQUEST, "invalid", &invalid.to_string())
+            error_response(StatusCode::BAD_REQUEST, "invalid", invalid.to_string())
         }
         Err(err) => {
             tracing::error!(error = %err, "改口令失败");
@@ -243,7 +243,7 @@ fn not_found(key: &str) -> Response {
     error_response(
         StatusCode::NOT_FOUND,
         "user_not_found",
-        &format!("账号不存在：{key}"),
+        format!("账号不存在：{key}"),
     )
 }
 
@@ -288,7 +288,7 @@ pub async fn set_roles(
                 return error_response(
                     StatusCode::BAD_REQUEST,
                     "unknown_role",
-                    &format!("没有这个系统角色：{role_key}（可用：admin / operator / viewer）"),
+                    format!("没有这个系统角色：{role_key}（可用：admin / operator / viewer）"),
                 );
             }
             Err(err) => {

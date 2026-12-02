@@ -141,11 +141,8 @@ impl Refresher {
             for item in instances {
                 let mut item = item.clone();
                 // `Some(false)` 是唯一能证明「坏了」的信号；其余都按健康算
-                if item.healthy || !matches!(health.get(&item.instance_key), Some(false)) {
-                    item.healthy = true;
-                } else {
-                    item.healthy = false;
-                }
+                item.healthy =
+                    item.healthy || !matches!(health.get(&item.instance_key), Some(false));
                 out.push(item);
             }
         }
@@ -255,11 +252,11 @@ impl Refresher {
                 (Some(policies), Outcome::Applied { .. } | Outcome::DegradedAccepted { .. }) => {
                     holder
                         .snapshot()
-                        .map(|snapshot| ResourceSet::build_with_policies(snapshot, &policies))
+                        .map(|snapshot| ResourceSet::build_with_policies(snapshot, policies))
                 }
                 (Some(policies), Outcome::Unchanged { .. }) if policy_changed => holder
                     .snapshot()
-                    .map(|snapshot| ResourceSet::build_with_policies(snapshot, &policies)),
+                    .map(|snapshot| ResourceSet::build_with_policies(snapshot, policies)),
                 _ => None,
             };
             let retained = holder.snapshot().map(|snapshot| snapshot.instance_count());
@@ -337,6 +334,7 @@ impl Refresher {
             {
                 resources.stamp(&version.to_string(), previous.as_deref());
                 let changed = self.hub.store(namespace_id, Arc::new(resources));
+                self.metrics.record_build_report(namespace_id, &report);
                 debug!(
                     namespace = %namespace_id,
                     version,

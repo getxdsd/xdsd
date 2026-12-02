@@ -1,14 +1,15 @@
 //! gRPC 面装配：ADS、Registry、Config 挂在同一个 Server 上，鉴权由图层统一处理。
 
 use envoy_types::pb::envoy::service::discovery::v3::aggregated_discovery_service_server::AggregatedDiscoveryServiceServer;
+use std::future::Future;
 use std::net::SocketAddr;
 use std::pin::Pin;
 use std::task::{Context, Poll};
 
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::watch;
 use tokio::task::JoinHandle;
-use tokio_stream::StreamExt;
 use tonic::transport::Server;
 use tonic::transport::server::{Connected, TcpConnectInfo};
 use tracing::{error, info};
@@ -91,6 +92,7 @@ pub async fn run(
     config: ConfigService,
     db: Db,
     auth_required: bool,
+    shutdown: watch::Receiver<bool>,
 ) -> JoinHandle<std::io::Result<()>> {
     let addr = crate::utils::bind_addr(BIND_PORT);
     let listener = match TcpListener::bind(addr).await {
@@ -102,10 +104,22 @@ pub async fn run(
     };
 
     info!(%addr, auth = if auth_required { "required" } else { "off" }, "gRPC 面已启动");
-    tokio::spawn(serve_on(listener, registry, ads, config, db, auth_required))
+    tokio::spawn(serve_on_with_shutdown(
+        listener,
+        registry,
+        ads,
+        config,
+        db,
+        auth_required,
+        async move {
+            let mut shutdown = shutdown;
+            let _ = shutdown.wait_for(|value| *value).await;
+        },
+    ))
 }
 
-/// 在给定监听器上服务，供入口与测试复用。
+/// 在给定监听器上服务，供入口与测试复用；测试不传停机信号。
+#[cfg(test)]
 pub async fn serve_on(
     listener: TcpListener,
     registry: RegistryService,
@@ -114,6 +128,31 @@ pub async fn serve_on(
     db: Db,
     auth_required: bool,
 ) -> std::io::Result<()> {
+    serve_on_with_shutdown(
+        listener,
+        registry,
+        ads,
+        config,
+        db,
+        auth_required,
+        std::future::pending(),
+    )
+    .await
+}
+
+/// 带停机信号的版本：信号触发后 tonic 停止 accept，ADS 流由 `AdsService` 自己结束。
+pub async fn serve_on_with_shutdown<F>(
+    listener: TcpListener,
+    registry: RegistryService,
+    ads: AdsService,
+    config: ConfigService,
+    db: Db,
+    auth_required: bool,
+    shutdown: F,
+) -> std::io::Result<()>
+where
+    F: Future<Output = ()> + Send + 'static,
+{
     // 把对端地址一并交给 tonic：`serve_with_incoming` 只有在流元素带地址时才会往
     // 请求 extensions 里塞 `TcpConnectInfo`，否则 `Request::remote_addr()` 恒为 None。
     // 代价是 accept 后多一次 `peer_addr()`，换来 handler 能拿到调用方。
@@ -135,7 +174,7 @@ pub async fn serve_on(
         .add_service(RegistryServer::new(registry))
         .add_service(AggregatedDiscoveryServiceServer::new(ads))
         .add_service(ConfigServer::new(config))
-        .serve_with_incoming(incoming)
+        .serve_with_incoming_shutdown(incoming, shutdown)
         .await
         .map_err(|err| std::io::Error::other(err.to_string()))
 }

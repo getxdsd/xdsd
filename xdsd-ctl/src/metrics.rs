@@ -110,6 +110,15 @@ const MAX_CLIENT_PUSH: usize = 4096;
 /// 「键的基数不受控」，所以宁可淘汰旧的，也不无限长。
 const MAX_ERROR_KEYS: usize = 512;
 
+/// 资源构建质量计数：非零就说明注册端/编码端有数据问题。
+#[derive(Clone, Copy, Debug, Default)]
+struct BuildQuality {
+    invalid_endpoints: u64,
+    duplicate_endpoints: u64,
+    tag_variants_truncated: u64,
+    name_collisions: u64,
+}
+
 /// 进程内共享的指标句柄。内部全是原子量或短锁，克隆只是拿同一份计数。
 pub struct Metrics {
     /// 当前打开的 ADS 流数量。
@@ -120,6 +129,16 @@ pub struct Metrics {
     pub ads_acks: Family<KindLabels, Counter>,
     /// 客户端拒收（NACK）的次数，按资源类型。NACK 率在 PromQL 里算。
     pub ads_nacks: Family<KindLabels, Counter>,
+    /// 已下发的资源字节数，按资源类型。只保留全局聚合，不按空间拆标签。
+    pub ads_response_bytes: Family<KindLabels, Counter>,
+    /// 资源构建质量：端点无法解析。
+    pub build_invalid_endpoints: Counter,
+    /// 资源构建质量：重复端点被合并。
+    pub build_duplicate_endpoints: Counter,
+    /// 资源构建质量：tag 变体超过上限被截断。
+    pub build_tag_variants_truncated: Counter,
+    /// 资源构建质量：生成资源名冲突。
+    pub build_name_collisions: Counter,
     /// 暂停期间被压下的变更推送次数。
     pub push_suppressed: Counter,
     /// 当前是否处于暂停（1 = 有全局或空间级暂停）。
@@ -160,6 +179,8 @@ pub struct Metrics {
 
     /// 空间维度的推送回执：**只给控制台**，不注册进 Prometheus。
     push_by_ns: Mutex<HashMap<(String, &'static str), PushStat>>,
+    /// 空间维度的资源构建质量：只给控制台，不注册进 Prometheus。
+    build_by_ns: Mutex<HashMap<String, BuildQuality>>,
     /// HTTP 计数在内存里的同一份副本（`Family` 没有遍历接口，控制台要读就这样存一份）。
     http_by_route: Mutex<HashMap<(String, String), u64>>,
     /// 每个实例最近一次推送回执：`(空间, 实例 id)`。
@@ -177,6 +198,11 @@ impl Default for Metrics {
             ads_responses: Counter::default(),
             ads_acks: Family::default(),
             ads_nacks: Family::default(),
+            ads_response_bytes: Family::default(),
+            build_invalid_endpoints: Counter::default(),
+            build_duplicate_endpoints: Counter::default(),
+            build_tag_variants_truncated: Counter::default(),
+            build_name_collisions: Counter::default(),
             push_suppressed: Counter::default(),
             push_paused: Gauge::default(),
             snapshot_refreshed: Counter::default(),
@@ -208,6 +234,7 @@ impl Default for Metrics {
             webhook_deliveries: Family::default(),
             webhook_suppressed: Family::default(),
             push_by_ns: Mutex::new(HashMap::new()),
+            build_by_ns: Mutex::new(HashMap::new()),
             http_by_route: Mutex::new(HashMap::new()),
             push_by_client: Mutex::new(HashMap::new()),
             errors: Mutex::new(HashMap::new()),
@@ -217,6 +244,81 @@ impl Default for Metrics {
 }
 
 impl Metrics {
+    /// 记一次下发响应的资源字节数；只按资源类型聚合，避免空间数放大时序。
+    pub fn record_response_bytes(&self, kind: &'static str, bytes: u64) {
+        self.ads_response_bytes
+            .get_or_create(&KindLabels { kind })
+            .inc_by(bytes);
+    }
+
+    /// 记一次资源构建报告。全局计数器给 Prometheus，按空间表给控制台。
+    pub fn record_build_report(&self, namespace: &str, report: &xdsd_core::resources::BuildReport) {
+        let values = [
+            (
+                report.invalid_endpoints,
+                &self.build_invalid_endpoints,
+                "invalidEndpoints",
+            ),
+            (
+                report.duplicate_endpoints,
+                &self.build_duplicate_endpoints,
+                "duplicateEndpoints",
+            ),
+            (
+                report.tag_variants_truncated,
+                &self.build_tag_variants_truncated,
+                "tagVariantsTruncated",
+            ),
+            (
+                report.name_collisions,
+                &self.build_name_collisions,
+                "nameCollisions",
+            ),
+        ];
+        let Ok(mut map) = self.build_by_ns.lock() else {
+            return;
+        };
+        let entry = map.entry(namespace.to_string()).or_default();
+        for (value, counter, kind) in values {
+            if value == 0 {
+                continue;
+            }
+            counter.inc_by(value as u64);
+            match kind {
+                "invalidEndpoints" => entry.invalid_endpoints += value as u64,
+                "duplicateEndpoints" => entry.duplicate_endpoints += value as u64,
+                "tagVariantsTruncated" => entry.tag_variants_truncated += value as u64,
+                "nameCollisions" => entry.name_collisions += value as u64,
+                _ => {}
+            }
+        }
+    }
+
+    /// 资源构建质量；`namespace = None` 返回全部空间。
+    pub fn quality_stats(&self, namespace: Option<&str>) -> Vec<(String, &'static str, u64)> {
+        let Ok(map) = self.build_by_ns.lock() else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for (namespace_id, quality) in map.iter() {
+            if namespace.is_some_and(|wanted| wanted != namespace_id) {
+                continue;
+            }
+            for (kind, count) in [
+                ("invalidEndpoints", quality.invalid_endpoints),
+                ("duplicateEndpoints", quality.duplicate_endpoints),
+                ("tagVariantsTruncated", quality.tag_variants_truncated),
+                ("nameCollisions", quality.name_collisions),
+            ] {
+                if count > 0 {
+                    out.push((namespace_id.clone(), kind, count));
+                }
+            }
+        }
+        out.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(b.1)));
+        out
+    }
+
     /// 记一次推送回执：Prometheus 拿到按类型聚合的计数，控制台拿到按空间的。
     pub fn record_push_result(&self, namespace: &str, kind: &'static str, acked: bool) {
         let labels = KindLabels { kind };
@@ -433,6 +535,31 @@ impl Metrics {
         );
         registry.register("xdsd_ads_nacks", "客户端拒收的次数", self.ads_nacks.clone());
         registry.register(
+            "xdsd_ads_response_bytes",
+            "已下发的资源字节数（按 type_url 聚合）",
+            self.ads_response_bytes.clone(),
+        );
+        registry.register(
+            "xdsd_build_invalid_endpoints",
+            "资源构建：无法解析的端点",
+            self.build_invalid_endpoints.clone(),
+        );
+        registry.register(
+            "xdsd_build_duplicate_endpoints",
+            "资源构建：重复端点",
+            self.build_duplicate_endpoints.clone(),
+        );
+        registry.register(
+            "xdsd_build_tag_variants_truncated",
+            "资源构建：tag 变体被截断",
+            self.build_tag_variants_truncated.clone(),
+        );
+        registry.register(
+            "xdsd_build_name_collisions",
+            "资源构建：资源名冲突",
+            self.build_name_collisions.clone(),
+        );
+        registry.register(
             "xdsd_push_suppressed",
             "暂停期间被压下的推送次数",
             self.push_suppressed.clone(),
@@ -606,16 +733,42 @@ mod tests {
 
         metrics.record_push_result("ns-1", "endpoint", true);
         metrics.record_push_result("ns-1", "endpoint", false);
+        metrics.record_response_bytes("cluster", 42);
+        metrics.record_build_report(
+            "ns-1",
+            &xdsd_core::resources::BuildReport {
+                invalid_endpoints: 1,
+                duplicate_endpoints: 2,
+                tag_variants_truncated: 0,
+                name_collisions: 3,
+                ..Default::default()
+            },
+        );
 
         let mut body = String::new();
         prometheus_client::encoding::text::encode(&mut body, &registry).expect("编码失败");
         assert!(body.contains("xdsd_ads_nacks_total"), "实际: {body}");
         assert!(body.contains("xdsd_ads_acks_total"), "实际: {body}");
+        assert!(
+            body.contains("xdsd_ads_response_bytes_total"),
+            "实际: {body}"
+        );
+        assert!(
+            body.contains("xdsd_build_invalid_endpoints_total"),
+            "实际: {body}"
+        );
         assert!(body.contains(r#"kind="endpoint""#), "实际: {body}");
         // 空间不进 Prometheus 标签：这是「空间一多时序就翻倍」的那条约定
         assert!(
             !body.contains("namespace="),
             "空间不该出现在指标标签里: {body}"
+        );
+        let quality = metrics.quality_stats(Some("ns-1"));
+        assert_eq!(quality.len(), 3, "零值不进质量列表");
+        assert!(
+            quality
+                .iter()
+                .any(|(_, kind, count)| *kind == "nameCollisions" && *count == 3)
         );
     }
 

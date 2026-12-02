@@ -127,11 +127,15 @@ docker run --rm ghcr.io/getxdsd/xdsd:0.2.0 xdsd --version
 | `XDSD_BOOTSTRAP_PASSWORD` | 空库时的初始管理员口令 | — |
 | `XDSD_ALLOWED_HOSTS` | 管理面 / 指标面的 Host 白名单，逗号分隔 | `localhost,127.0.0.1,::1` |
 | `XDSD_HEARTBEAT_SECS` | 注册实例的心跳间隔（秒） | `10` |
+| `XDSD_SHUTDOWN_GRACE_SECS` | 停机时等待 gRPC/ADS 收敛的宽限期（秒） | `10` |
+| `XDSD_MAX_CONCURRENT_STREAMS` | 全局 ADS 并发流上限；`0` = 不限 | `512` |
+| `XDSD_STREAM_IDLE_TIMEOUT_SECS` | 单条 ADS 流空闲超时（秒）；`0` = 不超时 | `3600` |
 | `RUST_LOG` | 日志过滤 | `info,sqlx=warn,sea_orm=warn,hyper=warn` |
 
 ## 监控
 
 - 健康检查：`GET :15001/healthz`、`GET :15001/readyz`
+- `/readyz` 会每 30 秒探活一次 PG / Redis；连续 2 次失败才返回 503，恢复后自动回到 200
 - Prometheus 指标：`GET :9100/metrics`
 
 ## 许可

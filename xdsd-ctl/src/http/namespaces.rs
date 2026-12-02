@@ -98,7 +98,7 @@ async fn start(ctx: Ctx, actor: Actor, id: String, mode: Mode) -> Response {
             return error_response(
                 StatusCode::CONFLICT,
                 "deletion_in_progress",
-                &format!("该空间已有删除在进行中（作业 {id}），用 GET .../deletion 查进度"),
+                format!("该空间已有删除在进行中（作业 {id}），用 GET .../deletion 查进度"),
             );
         }
         Err(err) => return internal(err, "创建删除作业"),
@@ -644,7 +644,7 @@ pub async fn set_member_roles(
                 return error_response(
                     StatusCode::BAD_REQUEST,
                     "unknown_role",
-                    &format!("这个空间里没有角色 {role_key}"),
+                    format!("这个空间里没有角色 {role_key}"),
                 );
             }
             Err(err) => {

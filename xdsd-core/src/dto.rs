@@ -507,6 +507,19 @@ pub struct StatsView {
     pub http: Vec<HttpStatView>,
     /// 错误计数（按类别 / 代码 / 位置 / 空间）
     pub errors: Vec<ErrorStatView>,
+    /// 资源构建质量计数（按空间与问题类型）
+    pub quality: Vec<QualityStatView>,
+}
+
+/// 一条资源构建质量计数。
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, export_to = "bindings.ts")]
+pub struct QualityStatView {
+    pub namespace_id: String,
+    /// `invalidEndpoints` / `duplicateEndpoints` / `tagVariantsTruncated` / `nameCollisions`
+    pub kind: String,
+    pub count: u64,
 }
 
 /// 一组推送回执。

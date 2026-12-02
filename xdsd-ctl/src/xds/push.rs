@@ -135,7 +135,7 @@ impl PushRecorder {
                 drop(pending);
                 // 正常确认按采样记：既能看到「通道活着、推到哪一版」，又不淹日志
                 let seen = self.acks.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
-                if seen % ACK_SAMPLE == 0 {
+                if seen.is_multiple_of(ACK_SAMPLE) {
                     tracing::debug!(
                         namespace = %namespace_id,
                         version,
@@ -334,7 +334,7 @@ fn ack_latency_seconds(version: i64) -> Option<f64> {
 }
 
 /// `type_url` → 指标标签用的短名。
-fn kind_of(type_url: &str) -> &'static str {
+pub(crate) fn kind_of(type_url: &str) -> &'static str {
     match type_url {
         t if t == ALL_TYPES[0] => "listener",
         t if t == ALL_TYPES[1] => "route",

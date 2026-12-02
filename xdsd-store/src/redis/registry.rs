@@ -220,6 +220,12 @@ impl Registry {
         &mut self.conn
     }
 
+    /// 依赖探活：只发 PING，不碰任何业务键。
+    pub async fn ping(&mut self) -> Result<(), Error> {
+        let _: String = redis::cmd("PING").query_async(&mut self.conn).await?;
+        Ok(())
+    }
+
     /// 构建该空间当前可用实例的快照。只读，不含 `SCAN` / `KEYS`。
     pub async fn snapshot(
         &mut self,

@@ -135,7 +135,7 @@ fn config_from_fields(
             return Err(error_response(
                 StatusCode::BAD_REQUEST,
                 "invalid_method",
-                &format!("不支持的请求方式：{other}（可选 GET / POST / PUT）"),
+                format!("不支持的请求方式：{other}（可选 GET / POST / PUT）"),
             ));
         }
     };
@@ -146,7 +146,7 @@ fn config_from_fields(
             return Err(error_response(
                 StatusCode::BAD_REQUEST,
                 "duplicate_header",
-                &format!("请求头 {name} 重复"),
+                format!("请求头 {name} 重复"),
             ));
         }
         header_map.insert(name.to_owned(), header.value.clone());
@@ -165,7 +165,7 @@ fn config_from_fields(
         error_response(
             StatusCode::BAD_REQUEST,
             "invalid_definition",
-            &err.to_string(),
+            err.to_string(),
         )
     })?;
     Ok(config)
@@ -219,7 +219,7 @@ async fn read_body<T: serde::de::DeserializeOwned>(request: Request) -> Result<T
             return Err(error_response(
                 StatusCode::BAD_REQUEST,
                 "invalid_body",
-                &format!("读取请求体失败：{err}"),
+                format!("读取请求体失败：{err}"),
             ));
         }
     };
@@ -227,7 +227,7 @@ async fn read_body<T: serde::de::DeserializeOwned>(request: Request) -> Result<T
         error_response(
             StatusCode::BAD_REQUEST,
             "invalid_body",
-            &format!("请求体不是合法的 JSON：{err}"),
+            format!("请求体不是合法的 JSON：{err}"),
         )
     })
 }
@@ -246,7 +246,7 @@ fn checked_events(events: &[String]) -> Result<Vec<String>, Response> {
             return Err(error_response(
                 StatusCode::BAD_REQUEST,
                 "invalid_events",
-                &format!("第 {} 项的事件类型不认识：{event}", index + 1),
+                format!("第 {} 项的事件类型不认识：{event}", index + 1),
             ));
         }
     }
@@ -456,14 +456,14 @@ pub async fn test(State(ctx): State<Ctx>, Path(id): Path<String>, request: Reque
         return error_response(
             StatusCode::BAD_REQUEST,
             "event_not_subscribed",
-            &format!("该 hook 未订阅事件 {}", body.event),
+            format!("该 hook 未订阅事件 {}", body.event),
         );
     }
     let Some(kind) = EventKind::parse(&body.event) else {
         return error_response(
             StatusCode::BAD_REQUEST,
             "invalid_events",
-            &format!("事件类型不认识：{}", body.event),
+            format!("事件类型不认识：{}", body.event),
         );
     };
     match crate::xds::webhook::send_test(ctx.db(), &id, kind).await {

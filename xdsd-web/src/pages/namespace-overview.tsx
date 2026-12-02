@@ -99,6 +99,14 @@ const FALLBACK_ROLES: RoleView[] = [
   },
 ];
 
+/** 资源构建质量类型的文案；后端新增类型时原样显示，不假装认识。 */
+const QUALITY_LABEL: Record<string, MessageKey> = {
+  invalidEndpoints: "nsOverview.stats.quality.kind.invalidEndpoints",
+  duplicateEndpoints: "nsOverview.stats.quality.kind.duplicateEndpoints",
+  tagVariantsTruncated: "nsOverview.stats.quality.kind.tagVariantsTruncated",
+  nameCollisions: "nsOverview.stats.quality.kind.nameCollisions",
+};
+
 /** RFC3339 → 本地时间，精确到分钟 */
 function formatStamp(value: string | null): string | null {
   if (!value) return null;
@@ -305,6 +313,7 @@ export default function NamespaceOverviewPage() {
   const pushAcked = stats ? stats.push.reduce((sum, item) => sum + item.acked, 0) : 0;
   const pushTotal = stats ? stats.push.reduce((sum, item) => sum + item.acked + item.nacked, 0) : 0;
   const errorTotal = stats ? stats.errors.reduce((sum, item) => sum + item.count, 0) : 0;
+  const qualityTotal = stats ? stats.quality.reduce((sum, item) => sum + item.count, 0) : 0;
 
   const openAddMember = () => {
     memberForm.resetFields();
@@ -722,6 +731,14 @@ export default function NamespaceOverviewPage() {
                     : t("nsOverview.stats.errors.count", { count: errorTotal })}
                 </span>
               </div>
+              <div className="flex flex-col gap-0.5">
+                <span className="text-micro text-ink-3">{t("nsOverview.stats.quality")}</span>
+                <span className="text-body text-ink-1 tnum">
+                  {qualityTotal === 0
+                    ? t("nsOverview.stats.quality.none")
+                    : t("nsOverview.stats.quality.count", { count: qualityTotal })}
+                </span>
+              </div>
             </div>
 
             {stats.errors.length > 0 ? (
@@ -759,6 +776,25 @@ export default function NamespaceOverviewPage() {
                     </span>
                   </li>
                 ))}
+              </ul>
+            ) : null}
+
+            {stats.quality.length > 0 ? (
+              <ul className="flex flex-wrap gap-2">
+                {stats.quality.map((item) => {
+                  const label = QUALITY_LABEL[item.kind];
+                  return (
+                    <li
+                      key={`${item.namespaceId}:${item.kind}`}
+                      className="rounded-control bg-subtle px-3 py-1.5 text-micro text-ink-2"
+                    >
+                      <span>{label ? t(label) : item.kind}</span>
+                      <span className="ml-2 tnum text-ink-3">
+                        {t("nsOverview.stats.quality.count", { count: item.count })}
+                      </span>
+                    </li>
+                  );
+                })}
               </ul>
             ) : null}
           </div>

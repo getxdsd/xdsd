@@ -627,6 +627,34 @@ export default function ServicesPage() {
 
             <section className="flex flex-col gap-2">
               <div>
+                <h3 className="title-section text-ink-1">{t("services.xds.title")}</h3>
+                <p className="mt-1 text-meta text-ink-3">{t("services.xds.hint")}</p>
+              </div>
+              <dl className="flex flex-col gap-2 text-meta">
+                <div className="flex flex-col gap-0.5">
+                  <dt className="text-micro text-ink-3">{t("services.xds.dial")}</dt>
+                  <dd className="font-mono text-ink-2 break-all">
+                    {`xds:///${detail.namespaceId}/${detail.name}`}
+                  </dd>
+                </div>
+                <div className="flex flex-col gap-0.5">
+                  <dt className="text-micro text-ink-3">{t("services.xds.resources")}</dt>
+                  <dd className="font-mono text-ink-2 break-all">
+                    {`${detail.namespaceId}/${detail.name}`}
+                  </dd>
+                </div>
+                <div className="flex flex-col gap-0.5">
+                  <dt className="text-micro text-ink-3">{t("services.xds.tag")}</dt>
+                  <dd className="font-mono text-ink-2 break-all">
+                    {`${detail.namespaceId}/${detail.name}@{tag}`}
+                  </dd>
+                  <dd className="text-micro text-ink-3">{t("services.xds.tagHint")}</dd>
+                </div>
+              </dl>
+            </section>
+
+            <section className="flex flex-col gap-2">
+              <div>
                 <h3 className="title-section text-ink-1">{t("services.effective.title")}</h3>
                 <p className="mt-1 text-meta text-ink-3">{t("services.effective.hint")}</p>
               </div>

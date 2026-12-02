@@ -67,7 +67,7 @@ pub async fn create(State(ctx): State<Ctx>, request: Request) -> Response {
                     return error_response(
                         StatusCode::BAD_REQUEST,
                         "invalid_body",
-                        &format!("请求体不是合法的 JSON：{err}"),
+                        format!("请求体不是合法的 JSON：{err}"),
                     );
                 }
             },
@@ -75,7 +75,7 @@ pub async fn create(State(ctx): State<Ctx>, request: Request) -> Response {
                 return error_response(
                     StatusCode::BAD_REQUEST,
                     "invalid_body",
-                    &format!("读取请求体失败：{err}"),
+                    format!("读取请求体失败：{err}"),
                 );
             }
         };
@@ -97,11 +97,9 @@ pub async fn create(State(ctx): State<Ctx>, request: Request) -> Response {
             })
             .into_response()
         }
-        Err(xdsd_store::auth::Error::Invalid(invalid)) => error_response(
-            StatusCode::BAD_REQUEST,
-            "invalid_cidr",
-            &invalid.to_string(),
-        ),
+        Err(xdsd_store::auth::Error::Invalid(invalid)) => {
+            error_response(StatusCode::BAD_REQUEST, "invalid_cidr", invalid.to_string())
+        }
         Err(err) => {
             tracing::error!(error = %err, "创建 CLI 授权失败");
             error_response(

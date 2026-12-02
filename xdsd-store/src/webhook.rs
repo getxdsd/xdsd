@@ -323,10 +323,10 @@ pub async fn update(
     definition: &str,
     events: &[String],
 ) -> Result<Record, Error> {
-    if let Some(name) = name {
-        if !valid_name(name) {
-            return Err(Error::InvalidName);
-        }
+    if let Some(name) = name
+        && !valid_name(name)
+    {
+        return Err(Error::InvalidName);
     }
     checked_definition(definition, DEFAULT_WINDOW_SECS)?;
     let events = checked_events(events)?;

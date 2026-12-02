@@ -55,7 +55,7 @@ fn bench_snapshot_build() {
     let mut made = 0usize;
     for s in 0..services {
         let mut instances = Vec::with_capacity(per_service);
-        for i in 0..per_service {
+        for _ in 0..per_service {
             let n = made;
             // host/port 必须逐实例不同：资源生成按 `host:port` 去重，全填同一个值
             // 会让 1000 个实例塌成 1 个端点，测出来的耗时就与规模无关了

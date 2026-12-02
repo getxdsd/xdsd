@@ -255,10 +255,10 @@ pub async fn upgrade(
 fn ticket_of(req: &Request) -> Option<String> {
     if let Some(query) = req.uri().query() {
         for pair in query.split('&') {
-            if let Some(value) = pair.strip_prefix("ticket=") {
-                if !value.is_empty() {
-                    return Some(value.to_string());
-                }
+            if let Some(value) = pair.strip_prefix("ticket=")
+                && !value.is_empty()
+            {
+                return Some(value.to_string());
             }
         }
     }

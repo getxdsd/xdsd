@@ -12,7 +12,9 @@ use axum::response::{IntoResponse, Response};
 
 use super::Ctx;
 use crate::metrics::Metrics;
-use xdsd_core::dto::{ClientErrorRequest, ErrorStatView, HttpStatView, PushStatView, StatsView};
+use xdsd_core::dto::{
+    ClientErrorRequest, ErrorStatView, HttpStatView, PushStatView, QualityStatView, StatsView,
+};
 
 /// 前端错误的限速：每分钟最多记这么多条。
 ///
@@ -132,6 +134,15 @@ fn build(metrics: &Metrics, namespace: Option<&str>) -> Response {
                 namespace_id: key.namespace,
                 count: stat.count,
                 last_seen_secs: stat.last_seen_secs,
+            })
+            .collect(),
+        quality: metrics
+            .quality_stats(namespace)
+            .into_iter()
+            .map(|(namespace_id, kind, count)| QualityStatView {
+                namespace_id,
+                kind: kind.to_string(),
+                count,
             })
             .collect(),
     })

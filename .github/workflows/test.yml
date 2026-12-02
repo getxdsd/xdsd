@@ -55,7 +55,7 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
         with:
-          components: rustfmt
+          components: rustfmt, clippy
 
       - uses: Swatinem/rust-cache@v2
 
@@ -68,6 +68,17 @@ jobs:
         run: |
           cargo check --locked -p xdsd-proto
           git diff --exit-code -- xdsd-proto/src/generated
+
+      # 生产代码的 clippy 门禁；测试目标暂不纳入（测试里的风格告警很多，
+      # 但不影响运行正确性）。三个 allow 是既有的设计取舍：错误类型偏大、
+      # 装配函数参数多、少数复杂类型，单独清理收益不高。
+      - name: clippy
+        run: |
+          cargo clippy --locked --workspace --lib --bins -- \
+            -D warnings \
+            -A clippy::result_large_err \
+            -A clippy::too_many_arguments \
+            -A clippy::type_complexity
 
       # 集成测试共享同一个库与 Redis：并发跑会互踩（迁移锁、同名键），必须串行
       - name: 测试

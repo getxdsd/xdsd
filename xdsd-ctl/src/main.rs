@@ -23,7 +23,7 @@ mod bench_test;
 use http::HostPolicy;
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, watch};
 use tracing::{error, info, warn};
 use tracing_subscriber::EnvFilter;
 use xdsd_store::redis::registry as store;
@@ -33,6 +33,19 @@ pub const REDIS_URL_KEY: &str = "REDIS_URL";
 /// 注册实例的 TTL = 3 × 心跳间隔；心跳由服务端决定并通过 `ttl_secs` 告知客户端。
 const HEARTBEAT_SECS_KEY: &str = "XDSD_HEARTBEAT_SECS";
 const DEFAULT_HEARTBEAT_SECS: u64 = 10;
+/// 停机时等待 gRPC/ADS 收敛的宽限期；超时后强制 abort。
+const SHUTDOWN_GRACE_SECS_KEY: &str = "XDSD_SHUTDOWN_GRACE_SECS";
+const DEFAULT_SHUTDOWN_GRACE_SECS: u64 = 10;
+/// 全局 ADS 并发流上限；0 = 不限。
+const MAX_STREAMS_KEY: &str = "XDSD_MAX_CONCURRENT_STREAMS";
+const DEFAULT_MAX_STREAMS: usize = 512;
+/// 单条 ADS 流空闲超时；0 = 不超时。
+const STREAM_IDLE_SECS_KEY: &str = "XDSD_STREAM_IDLE_TIMEOUT_SECS";
+const DEFAULT_STREAM_IDLE_SECS: u64 = 3600;
+/// 依赖探活：每 30s 探一次 PG / Redis，连续 2 次失败才撤销就绪。
+const READY_PROBE_SECS: u64 = 30;
+const READY_PROBE_TIMEOUT_SECS: u64 = 3;
+const READY_PROBE_FAILURES: u32 = 2;
 /// 兜底轮询间隔，**默认关闭**（0 = 不轮询）。
 ///
 /// 正常路径一条都不轮询：注册/注销有 Redis 事件，实例到期由本机闹钟
@@ -147,6 +160,36 @@ async fn run(database_url: String, redis_url: String, ui_enabled: bool, hosts: H
         error!("心跳间隔非法（{HEARTBEAT_SECS_KEY}）：{reason:?}");
         std::process::exit(2);
     }
+    let shutdown_grace = match std::env::var(SHUTDOWN_GRACE_SECS_KEY) {
+        Ok(raw) => match raw.trim().parse::<u64>() {
+            Ok(secs) => secs,
+            Err(_) => {
+                error!("{SHUTDOWN_GRACE_SECS_KEY} 不是合法整数：{raw}");
+                std::process::exit(2);
+            }
+        },
+        Err(_) => DEFAULT_SHUTDOWN_GRACE_SECS,
+    };
+    let max_streams = match std::env::var(MAX_STREAMS_KEY) {
+        Ok(raw) => match raw.trim().parse::<usize>() {
+            Ok(limit) => limit,
+            Err(_) => {
+                error!("{MAX_STREAMS_KEY} 不是合法整数：{raw}");
+                std::process::exit(2);
+            }
+        },
+        Err(_) => DEFAULT_MAX_STREAMS,
+    };
+    let stream_idle_secs = match std::env::var(STREAM_IDLE_SECS_KEY) {
+        Ok(raw) => match raw.trim().parse::<u64>() {
+            Ok(secs) => secs,
+            Err(_) => {
+                error!("{STREAM_IDLE_SECS_KEY} 不是合法整数：{raw}");
+                std::process::exit(2);
+            }
+        },
+        Err(_) => DEFAULT_STREAM_IDLE_SECS,
+    };
 
     let registry = match store::Registry::connect(&redis_url).await {
         Ok(registry) => registry,
@@ -471,7 +514,13 @@ async fn run(database_url: String, redis_url: String, ui_enabled: bool, hosts: H
         .with_seen(std::sync::Arc::clone(&seen));
     // 推送回执：指标即时 +1，明细每 5s 攒批落 `push_results`
     let recorder = xds::PushRecorder::new(db.clone(), ctx.metrics());
-    let ads = grpc::ads::AdsService::new(db.clone(), hub, gate, ctx.metrics(), recorder.clone());
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+    let ads = grpc::ads::AdsService::new(db.clone(), hub, gate, ctx.metrics(), recorder.clone())
+        .with_shutdown(shutdown_rx.clone())
+        .with_limits(
+            max_streams,
+            (stream_idle_secs > 0).then(|| Duration::from_secs(stream_idle_secs)),
+        );
     // 变更信号按空间共享一条 Redis 订阅：订阅数再多也不增加连接
     let config_events = Arc::new(grpc::config_events::ConfigEvents::new(redis_url.clone()));
     let config = grpc::config::ConfigService::new(db.clone(), config_events);
@@ -484,8 +533,17 @@ async fn run(database_url: String, redis_url: String, ui_enabled: bool, hosts: H
             xdsd_store::settings::DATA_PLANE_AUTH_OFF
         );
     }
-    let mut grpc_task =
-        Some(grpc::server::run(service, ads, config, db.clone(), auth_required).await);
+    let mut grpc_task = Some(
+        grpc::server::run(
+            service,
+            ads,
+            config,
+            db.clone(),
+            auth_required,
+            shutdown_rx.clone(),
+        )
+        .await,
+    );
     let mut server_task = Some(http::server::run(ctx.clone()).await);
     let mut metrics_task = Some(http::metrics::run(ctx.clone()).await);
     let mut refresh_task = Some(tokio::spawn(refresher.run(refresh_fallback)));
@@ -498,14 +556,75 @@ async fn run(database_url: String, redis_url: String, ui_enabled: bool, hosts: H
         "就绪（无兜底轮询时该值为 0）"
     );
 
+    // 依赖探活：启动成功不等于依赖一直健康。连续失败才摘就绪，成功立即恢复；
+    // 单次抖动不翻转，避免 LB 因一次 Redis 超时把整批请求抽走。
+    let probe_ctx = ctx.clone();
+    let probe_db = db.clone();
+    let probe_registry = ctx.instance_registry().cloned();
+    tokio::spawn(async move {
+        let mut ticker = tokio::time::interval(Duration::from_secs(READY_PROBE_SECS));
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut failures = 0u32;
+        loop {
+            ticker.tick().await;
+            let pg_ok = matches!(
+                tokio::time::timeout(
+                    Duration::from_secs(READY_PROBE_TIMEOUT_SECS),
+                    probe_db.ping(),
+                )
+                .await,
+                Ok(Ok(()))
+            );
+            let redis_ok = match &probe_registry {
+                Some(registry) => matches!(
+                    tokio::time::timeout(Duration::from_secs(READY_PROBE_TIMEOUT_SECS), async {
+                        let mut guard = registry.lock().await;
+                        guard.ping().await
+                    },)
+                    .await,
+                    Ok(Ok(()))
+                ),
+                None => false,
+            };
+            if pg_ok && redis_ok {
+                if failures > 0 {
+                    info!("PG / Redis 依赖探活恢复，重新就绪");
+                }
+                failures = 0;
+                probe_ctx.mark_ready();
+                continue;
+            }
+            failures += 1;
+            warn!(
+                failures,
+                pg_ok,
+                redis_ok,
+                "PG/Redis 依赖探活失败{}",
+                if failures >= READY_PROBE_FAILURES {
+                    "，撤销就绪"
+                } else {
+                    "，暂不摘就绪"
+                }
+            );
+            if failures >= READY_PROBE_FAILURES {
+                probe_ctx.mark_not_ready();
+            }
+        }
+    });
+
     // 核心服务或刷新任务意外退出时撤销就绪并停止进程，让外部监督器决定是否重启。
     let mut exit_code = 0;
+    let mut exiting_cleanly = false;
     loop {
         tokio::select! {
             signal = shutdown_signal() => {
                 ctx.mark_not_ready();
                 match signal {
-                    Ok(()) => info!("收到退出信号，开始停机"),
+                    Ok(()) => {
+                        info!("收到退出信号，开始停机");
+                        let _ = shutdown_tx.send(true);
+                        exiting_cleanly = true;
+                    }
                     Err(err) => {
                         error!("监听退出信号失败：{err}");
                         exit_code = 1;
@@ -560,6 +679,22 @@ async fn run(database_url: String, redis_url: String, ui_enabled: bool, hosts: H
                 exit_code = 1;
                 push_task = None;
                 break;
+            }
+        }
+    }
+
+    // 停机：先通知 gRPC/ADS 收敛，最多等 grace；再清掉其余任务并落盘回执。
+    if exiting_cleanly && let Some(mut task) = grpc_task.take() {
+        match tokio::time::timeout(Duration::from_secs(shutdown_grace), &mut task).await {
+            Ok(Ok(Ok(()))) => info!(grace_secs = shutdown_grace, "gRPC 面已优雅停机"),
+            Ok(Ok(Err(err))) => warn!(error = %err, "gRPC 面停机时返回错误"),
+            Ok(Err(err)) => warn!(error = %err, "gRPC 面任务异常结束"),
+            Err(_) => {
+                warn!(
+                    grace_secs = shutdown_grace,
+                    "gRPC 面在宽限期内未收敛，强制退出"
+                );
+                task.abort();
             }
         }
     }
