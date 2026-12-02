@@ -123,6 +123,8 @@ struct BuildQuality {
 pub struct Metrics {
     /// 当前打开的 ADS 流数量。
     pub ads_streams: Gauge<i64, AtomicI64>,
+    /// 当前打开的管理面 WebSocket 连接数。
+    pub ws_connections: Gauge<i64, AtomicI64>,
     /// 已下发的 DiscoveryResponse 条数。
     pub ads_responses: Counter,
     /// 客户端确认收下（ACK）的次数，按资源类型。
@@ -131,6 +133,8 @@ pub struct Metrics {
     pub ads_nacks: Family<KindLabels, Counter>,
     /// 已下发的资源字节数，按资源类型。只保留全局聚合，不按空间拆标签。
     pub ads_response_bytes: Family<KindLabels, Counter>,
+    /// 下发字节总数，给控制台概览用（Prometheus 已按类型分别输出）。
+    pub response_bytes_total: Counter,
     /// 资源构建质量：端点无法解析。
     pub build_invalid_endpoints: Counter,
     /// 资源构建质量：重复端点被合并。
@@ -195,10 +199,12 @@ impl Default for Metrics {
     fn default() -> Self {
         Self {
             ads_streams: Gauge::default(),
+            ws_connections: Gauge::default(),
             ads_responses: Counter::default(),
             ads_acks: Family::default(),
             ads_nacks: Family::default(),
             ads_response_bytes: Family::default(),
+            response_bytes_total: Counter::default(),
             build_invalid_endpoints: Counter::default(),
             build_duplicate_endpoints: Counter::default(),
             build_tag_variants_truncated: Counter::default(),
@@ -249,6 +255,7 @@ impl Metrics {
         self.ads_response_bytes
             .get_or_create(&KindLabels { kind })
             .inc_by(bytes);
+        self.response_bytes_total.inc_by(bytes);
     }
 
     /// 记一次资源构建报告。全局计数器给 Prometheus，按空间表给控制台。
@@ -524,6 +531,11 @@ impl Metrics {
             self.ads_streams.clone(),
         );
         registry.register(
+            "xdsd_ws_connections",
+            "当前打开的管理面 WebSocket 连接数",
+            self.ws_connections.clone(),
+        );
+        registry.register(
             "xdsd_ads_responses",
             "已下发的 DiscoveryResponse 总数",
             self.ads_responses.clone(),
@@ -749,6 +761,7 @@ mod tests {
         prometheus_client::encoding::text::encode(&mut body, &registry).expect("编码失败");
         assert!(body.contains("xdsd_ads_nacks_total"), "实际: {body}");
         assert!(body.contains("xdsd_ads_acks_total"), "实际: {body}");
+        assert!(body.contains("xdsd_ws_connections"), "实际: {body}");
         assert!(
             body.contains("xdsd_ads_response_bytes_total"),
             "实际: {body}"

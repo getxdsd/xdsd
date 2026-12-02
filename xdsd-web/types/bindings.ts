@@ -418,7 +418,7 @@ export type CreateNamespaceRequest = {
    */
   name: string;
   /**
-   * 标签选择器（可选）；创建后注册按它决定初始归属
+   * 注册准入约束（可选）；Join/Register 的 tags 必须满足
    */
   selector: string | null;
 };
@@ -1020,7 +1020,8 @@ export type NamespaceView = {
   status: string;
   isDefault: boolean;
   /**
-   * 注册归属用的标签选择器；`null` = 不按标签匹配
+   * 注册准入约束（标签表达式）；`null` / 空 = 不限制。
+   * tags 由客户端自报，只防误配置，不是鉴权。
    */
   selector: string | null;
   /**
@@ -1284,14 +1285,6 @@ export type QualityStatView = {
  * `POST /auth/totp/recovery`：重新生成恢复码（旧的一批立刻作废）。
  */
 export type RegenerateRecoveryRequest = { password: string; code: string };
-
-/**
- * `PATCH /api/v1/namespaces/{id}`：改名。
- *
- * 只有 name 一项：selector 改动会让「哪些注册落到这个空间」整体变化，那是另一件事，
- * 不在「改错字」的范畴里。
- */
-export type RenameNamespaceRequest = { name: string };
 
 /**
  * `GET /api/v1/namespaces/{ns}/combined/{id}/resolved` 的响应。
@@ -1708,13 +1701,81 @@ export type StatsView = {
    */
   adsStreams: number;
   /**
+   * 当前打开的管理面 WebSocket 连接数
+   */
+  wsConnections: number;
+  /**
    * 已下发的 DiscoveryResponse 总数
    */
   adsResponses: number;
   /**
+   * 客户端确认（ACK）次数
+   */
+  adsAcks: number;
+  /**
+   * 客户端拒收（NACK）次数
+   */
+  adsNacks: number;
+  /**
+   * 已下发的资源字节数
+   */
+  adsResponseBytes: number;
+  /**
    * 当前实例总数
    */
   instances: number;
+  /**
+   * HTTP 请求总数
+   */
+  httpRequests: number;
+  /**
+   * 快照刷新成功次数
+   */
+  snapshotRefreshed: number;
+  /**
+   * 快照因骤降被拒次数
+   */
+  snapshotRejected: number;
+  /**
+   * 快照连续被拒后强制应用次数
+   */
+  snapshotForced: number;
+  /**
+   * 快照读取失败次数
+   */
+  snapshotReadFailed: number;
+  /**
+   * 快照刷新平均耗时（毫秒；没有样本时 0）
+   */
+  snapshotAvgMs: number;
+  /**
+   * 暂停期间被压下的推送次数
+   */
+  pushSuppressed: number;
+  /**
+   * 推送回执平均延迟（毫秒；没有样本时 0）
+   */
+  pushAckAvgMs: number;
+  /**
+   * 当前是否处于推送暂停
+   */
+  pushPaused: boolean;
+  /**
+   * 数据库连接池当前连接数
+   */
+  dbPoolSize: number;
+  /**
+   * 数据库连接池空闲连接数
+   */
+  dbPoolIdle: number;
+  /**
+   * 数据库连接池上限
+   */
+  dbPoolMax: number;
+  /**
+   * 进程常驻内存（字节；采样失败时为 0）
+   */
+  processRssBytes: number;
   /**
    * 推送回执（按空间与资源类型）
    */
@@ -1848,6 +1909,15 @@ export type UpdateConfigRequest = {
    */
   rev: number;
 };
+
+/**
+ * `PATCH /api/v1/namespaces/{id}`：编辑空间元数据。
+ *
+ * `name` / `selector` 都可选；省略 = 不变。selector 传空串表示清空（不限制）。
+ * selector 是注册准入约束：之后的 Join/Register 必须满足；已有实例不迁移。
+ * 标签是客户端自报，因此它只防误配置/版本入错空间，不是鉴权边界。
+ */
+export type UpdateNamespaceRequest = { name?: string; selector?: string };
 
 /**
  * `PUT /api/v1/auth/profile`：改自己的展示名。`null` / 空串 = 不设昵称。

@@ -59,6 +59,44 @@ async fn create_then_get() {
 }
 
 #[tokio::test]
+async fn update_name_and_selector() {
+    let db = testdb::db().await;
+    let name = testdb::unique("t");
+    let created = namespace::create(&db, &test_meta(), &name, Some("tag=a"), None, None)
+        .await
+        .expect("建空间失败");
+
+    let new_name = testdb::unique("t");
+    let updated = namespace::update(
+        &db,
+        &test_meta(),
+        &created.id,
+        Some(&new_name),
+        Some("env=prod,team=infra"),
+    )
+    .await
+    .expect("更新名称和选择器失败");
+    assert_eq!(updated.name, new_name);
+    assert_eq!(updated.selector.as_deref(), Some("env=prod,team=infra"));
+
+    // 只改 selector，名称保持；空串表示清空
+    let cleared = namespace::update(&db, &test_meta(), &created.id, None, Some(""))
+        .await
+        .expect("清空选择器失败");
+    assert_eq!(cleared.name, new_name);
+    assert_eq!(cleared.selector, None);
+
+    let invalid = namespace::update(&db, &test_meta(), &created.id, None, Some("=bad"))
+        .await
+        .expect_err("非法选择器应被拒绝");
+    assert!(matches!(invalid, namespace::Error::InvalidSelector(_)));
+
+    namespace::delete(&db, &test_meta(), &created.id)
+        .await
+        .expect("清理失败");
+}
+
+#[tokio::test]
 async fn list_includes_created() {
     let db = testdb::db().await;
     let name = testdb::unique("t");

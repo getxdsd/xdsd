@@ -151,7 +151,7 @@ impl Builder {
     /// 建立连接并完成归属探活。
     ///
     /// 失败分三类，都直接返回而不重试：地址不合法、连不上、`Join` 不通过
-    /// （令牌无效、空间不存在、标签匹配到多个空间）。
+    /// （令牌无效、空间不存在）。这里 service 为空，只做连接探活，不校验 selector。
     pub async fn connect(self) -> Result<Client, Error> {
         let token = self.resolve_token()?;
 

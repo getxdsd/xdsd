@@ -17,7 +17,6 @@ import UserAvatar from "@/components/UserAvatar";
 import { useNamespaces } from "@/hooks/useNamespaces";
 import { useI18n } from "@/i18n";
 import { canSystem } from "@/iam";
-import { formatMicros } from "@/infra/datetime";
 import { API_PREFIX } from "@/infra/env";
 import { errorMessage, getJson } from "@/infra/http";
 import { useRuntimeStore } from "@/stores/runtime";
@@ -34,6 +33,32 @@ function formatUptime(secs: number): string {
   if (minutes < 60) return `${minutes}m`;
   const hours = Math.floor(minutes / 60);
   return `${hours}h${minutes % 60}m`;
+}
+
+/** 数字统一千分位；指标卡不追求紧凑，先保证可读 */
+function formatCount(value: number): string {
+  return value.toLocaleString();
+}
+
+/** 字节 → 人类可读；0 显示为 `—`，避免“没有流量”和“0 B”混淆 */
+function formatBytes(bytes: number): string {
+  if (bytes <= 0) return "—";
+  const units = ["B", "KiB", "MiB", "GiB"];
+  let value = bytes;
+  let unit = 0;
+  while (value >= 1024 && unit < units.length - 1) {
+    value /= 1024;
+    unit += 1;
+  }
+  return `${value >= 10 || unit === 0 ? Math.round(value) : value.toFixed(1)} ${units[unit]}`;
+}
+
+/** 毫秒；没有样本时显示 `—`，小于 1ms 不假装精确 */
+function formatMillis(ms: number): string {
+  if (ms <= 0) return "—";
+  if (ms < 1) return "<1 ms";
+  if (ms < 1000) return `${Math.round(ms)} ms`;
+  return `${(ms / 1000).toFixed(1)} s`;
 }
 
 /** RFC3339（UTC）→ 本地时间，精确到分钟：这里只给人看个大概 */
@@ -95,6 +120,131 @@ export default function OverviewPage() {
         .reduce((sum, row) => sum + row.count, 0)
     : 0;
   const errorTotal = stats ? stats.errors.reduce((sum, row) => sum + row.count, 0) : 0;
+  // 指标卡只展示“有动作含义”的数字；纯 histogram 不在这里硬算分位，避免误导。
+  const qualityTotal = stats ? stats.quality.reduce((sum, row) => sum + row.count, 0) : 0;
+  const metricTiles = stats
+    ? [
+        {
+          key: "adsStreams",
+          label: t("overview.stats.streams"),
+          value: formatCount(stats.adsStreams),
+          hint: t("overview.metrics.adsStreamsHint"),
+        },
+        {
+          key: "wsConnections",
+          label: t("overview.metrics.wsConnections"),
+          value: formatCount(stats.wsConnections),
+          hint: t("overview.metrics.wsConnectionsHint"),
+        },
+        {
+          key: "instances",
+          label: t("overview.stats.instances"),
+          value: formatCount(stats.instances),
+          hint: t("overview.metrics.instancesHint"),
+        },
+        {
+          key: "adsResponses",
+          label: t("overview.metrics.adsResponses"),
+          value: formatCount(stats.adsResponses),
+          hint: t("overview.metrics.adsResponsesHint"),
+        },
+        {
+          key: "ackNack",
+          label: t("overview.metrics.ackNack"),
+          value: `${formatCount(stats.adsAcks)} / ${formatCount(stats.adsNacks)}`,
+          hint: t("overview.metrics.ackNackHint"),
+          tone: stats.adsNacks > 0 ? "warn" : undefined,
+        },
+        {
+          key: "responseBytes",
+          label: t("overview.metrics.responseBytes"),
+          value: formatBytes(stats.adsResponseBytes),
+          hint: t("overview.metrics.responseBytesHint"),
+        },
+        {
+          key: "snapshotRefreshed",
+          label: t("overview.metrics.snapshotRefreshed"),
+          value: formatCount(stats.snapshotRefreshed),
+          hint: t("overview.metrics.snapshotRefreshedHint"),
+        },
+        {
+          key: "snapshotProblems",
+          label: t("overview.metrics.snapshotProblems"),
+          value: `${formatCount(stats.snapshotRejected)} / ${formatCount(stats.snapshotReadFailed)}`,
+          hint: t("overview.metrics.snapshotProblemsHint", {
+            forced: formatCount(stats.snapshotForced),
+          }),
+          tone:
+            stats.snapshotRejected > 0 || stats.snapshotReadFailed > 0 ? "warn" : undefined,
+        },
+        {
+          key: "snapshotAvg",
+          label: t("overview.metrics.snapshotAvg"),
+          value: formatMillis(stats.snapshotAvgMs),
+          hint: t("overview.metrics.snapshotAvgHint"),
+        },
+        {
+          key: "pushSuppressed",
+          label: t("overview.metrics.pushSuppressed"),
+          value: formatCount(stats.pushSuppressed),
+          hint: t("overview.metrics.pushSuppressedHint"),
+        },
+        {
+          key: "pushAckAvg",
+          label: t("overview.metrics.pushAckAvg"),
+          value: formatMillis(stats.pushAckAvgMs),
+          hint: t("overview.metrics.pushAckAvgHint"),
+        },
+        {
+          key: "pushState",
+          label: t("overview.metrics.pushState"),
+          value: stats.pushPaused
+            ? t("overview.metrics.pushStatePaused")
+            : t("overview.metrics.pushStateRunning"),
+          hint: t("overview.metrics.pushStateHint"),
+          tone: stats.pushPaused ? "warn" : undefined,
+        },
+        {
+          key: "dbPool",
+          label: t("overview.metrics.dbPool"),
+          value: stats.dbPoolMax > 0 ? `${stats.dbPoolSize} / ${stats.dbPoolMax}` : "—",
+          hint: t("overview.metrics.dbPoolHint", { idle: stats.dbPoolIdle }),
+        },
+        {
+          key: "rss",
+          label: t("overview.metrics.rss"),
+          value: formatBytes(stats.processRssBytes),
+          hint: t("overview.metrics.rssHint"),
+        },
+        {
+          key: "httpRequests",
+          label: t("overview.metrics.httpRequests"),
+          value: formatCount(stats.httpRequests),
+          hint: t("overview.metrics.httpRequestsHint"),
+        },
+        {
+          key: "5xx",
+          label: t("overview.stats.5xx"),
+          value: formatCount(serverErrors),
+          hint: t("overview.metrics.5xxHint"),
+          tone: serverErrors > 0 ? "danger" : undefined,
+        },
+        {
+          key: "errors",
+          label: t("overview.stats.errors"),
+          value: formatCount(errorTotal),
+          hint: t("overview.metrics.errorsHint"),
+          tone: errorTotal > 0 ? "warn" : undefined,
+        },
+        {
+          key: "quality",
+          label: t("overview.metrics.quality"),
+          value: formatCount(qualityTotal),
+          hint: t("overview.metrics.qualityHint"),
+          tone: qualityTotal > 0 ? "danger" : undefined,
+        },
+      ]
+    : [];
   const displayName = user?.nickname ?? user?.email ?? t("layout.unknownUser");
 
   const accountDetails = [
@@ -121,40 +271,50 @@ export default function OverviewPage() {
           </h1>
           <p className="overview-hero__subtitle">{t("overview.hero.subtitle")}</p>
         </div>
-        {stats ? (
-          <div className="overview-hero__status">
-            <div className="overview-hero__status-heading">
-              <span>{t("overview.stats.title")}</span>
-              <span className="overview-hero__uptime">
-                {t("overview.stats.hint", { uptime: formatUptime(stats.uptimeSecs) })}
-              </span>
-            </div>
-            <dl className="overview-hero__metrics">
-              <div>
-                <dt>{t("overview.stats.streams")}</dt>
-                <dd>{stats.adsStreams}</dd>
-              </div>
-              <div>
-                <dt>{t("overview.stats.instances")}</dt>
-                <dd>{stats.instances}</dd>
-              </div>
-              <div>
-                <dt>{t("overview.stats.5xx")}</dt>
-                <dd className={serverErrors > 0 ? "is-danger" : ""}>{serverErrors}</dd>
-              </div>
-              <div>
-                <dt>{t("overview.stats.errors")}</dt>
-                <dd className={errorTotal > 0 ? "is-warning" : ""}>{errorTotal}</dd>
-              </div>
-            </dl>
-          </div>
-        ) : (
-          <div aria-hidden className="overview-hero__orb">
-            <span className="overview-hero__orbit" />
-            <IconCloud />
-          </div>
-        )}
+        <div aria-hidden className="overview-hero__orb">
+          <span className="overview-hero__orbit" />
+          <IconCloud />
+        </div>
       </section>
+
+      {stats ? (
+        <section className="overview-panel overview-panel--metrics">
+          <header className="overview-panel__header">
+            <div>
+              <p className="overview-panel__eyebrow">{t("overview.metrics.eyebrow")}</p>
+              <h2>{t("overview.metrics.title")}</h2>
+            </div>
+            <span className="text-micro text-ink-3">
+              {t("overview.metrics.hint", { uptime: formatUptime(stats.uptimeSecs) })}
+            </span>
+          </header>
+          <div className="grid grid-cols-2 gap-2 px-5 py-4 sm:grid-cols-3 lg:grid-cols-5">
+            {metricTiles.map((item) => (
+              <div
+                key={item.key}
+                className="min-w-0 rounded-control border border-line-faint bg-subtle px-3 py-2"
+              >
+                <div className="text-micro text-ink-3">{item.label}</div>
+                <div
+                  className={`mt-0.5 truncate text-body font-semibold tnum ${
+                    item.tone === "danger"
+                      ? "text-danger"
+                      : item.tone === "warn"
+                        ? "text-warn"
+                        : "text-ink-1"
+                  }`}
+                  title={item.value}
+                >
+                  {item.value}
+                </div>
+                <div className="mt-0.5 truncate text-micro text-ink-3" title={item.hint}>
+                  {item.hint}
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
+      ) : null}
 
       <div className="overview-grid">
         <section className="overview-panel overview-panel--spaces">
@@ -216,7 +376,7 @@ export default function OverviewPage() {
                     </span>
                     {/* 版本是发布时刻的微秒时间戳：原始值进 title，界面给时间 */}
                     <span className="overview-space-version tnum" title={`version ${item.version}`}>
-                      v{formatMicros(item.version)}
+                      {item.version}
                     </span>
                     <IconRight aria-hidden className="overview-space-arrow" />
                   </button>

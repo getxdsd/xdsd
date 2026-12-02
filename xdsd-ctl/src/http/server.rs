@@ -105,7 +105,7 @@ fn router(ctx: Ctx) -> Router {
         // 空间删除：计划删除（等数据面收敛）与强制删除（不等）。不可逆，审计在存储层写
         .route(
             "/namespaces/{id}",
-            axum::routing::patch(namespaces::rename).delete(namespaces::delete),
+            axum::routing::patch(namespaces::update).delete(namespaces::delete),
         )
         .route("/namespaces/{id}/force", delete(namespaces::force_delete))
         .route("/namespaces/{id}/deletion", get(namespaces::progress))
@@ -4252,6 +4252,45 @@ mod tests {
             .expect("空间应还在");
         assert_eq!(record.name, new_name, "失败的改名不该落库");
 
+        // selector 可以单独改；非法 selector 被拒且不落库
+        let response = router
+            .clone()
+            .oneshot(request(
+                "PATCH",
+                &format!("/api/v1/namespaces/{first}"),
+                auth.clone(),
+                Some(serde_json::json!({ "selector": "env=prod,team=infra" })),
+            ))
+            .await
+            .expect("请求失败");
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(body_json(response).await["selector"], "env=prod,team=infra");
+
+        let response = router
+            .clone()
+            .oneshot(request(
+                "PATCH",
+                &format!("/api/v1/namespaces/{first}"),
+                auth.clone(),
+                Some(serde_json::json!({ "selector": "=bad" })),
+            ))
+            .await
+            .expect("请求失败");
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            body_json(response).await["error"]["code"],
+            "invalid_selector"
+        );
+        let record = xdsd_store::namespace::get(&db, &first)
+            .await
+            .expect("查空间失败")
+            .expect("空间应还在");
+        assert_eq!(
+            record.selector.as_deref(),
+            Some("env=prod,team=infra"),
+            "失败的 selector 编辑不该落库"
+        );
+
         // 审计里能查到旧名字
         let (records, _) = xdsd_store::audit::list(
             &db,
@@ -4265,8 +4304,15 @@ mod tests {
         .expect("查审计失败");
         let renamed = records
             .iter()
-            .find(|record| record.action == "namespace.rename")
-            .expect("应有 namespace.rename 审计");
+            .find(|record| {
+                record.action == "namespace.update"
+                    && record
+                        .old_value
+                        .as_deref()
+                        .unwrap_or_default()
+                        .contains(&format!("t-ren-a-{tail}"))
+            })
+            .expect("应有改名前的 namespace.update 审计");
         let old_value = renamed.old_value.as_deref().unwrap_or_default();
         assert!(
             old_value.contains(&format!("t-ren-a-{tail}")),

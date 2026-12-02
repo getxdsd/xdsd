@@ -18,7 +18,7 @@ tower-http = { version = "0.6", features = ["catch-panic"] }
 envoy-types = { workspace = true }
 # gRPC 鉴权图层的 Service 签名要写出 `http::Request<Body>`，绕不开这个类型
 http = "1"
-prometheus-client = "0.26"
+prometheus-client = { version = "0.26", features = ["test-util"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
 serde_yaml_ng = { workspace = true }

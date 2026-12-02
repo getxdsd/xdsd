@@ -29,7 +29,7 @@ import type { CreateNamespaceRequest, NamespaceView } from "#/bindings";
 import DeleteNamespaceDialog from "@/components/DeleteNamespaceDialog";
 import NoneValue from "@/components/NoneValue";
 import PageShell from "@/components/PageShell";
-import RenameNamespaceDialog from "@/components/RenameNamespaceDialog";
+import EditNamespaceDialog from "@/components/EditNamespaceDialog";
 import { refreshNamespaces, useNamespaces } from "@/hooks/useNamespaces";
 import { useI18n } from "@/i18n";
 import { can, canSystem } from "@/iam";
@@ -154,8 +154,8 @@ export default function NamespacesPage() {
   const [nameError, setNameError] = useState<string | null>(null);
   /** 正在准备删除的空间；`null` = 弹窗关闭 */
   const [deletingTarget, setDeletingTarget] = useState<NamespaceView | null>(null);
-  /** 正在改名的空间；`null` = 弹窗关闭 */
-  const [renamingTarget, setRenamingTarget] = useState<NamespaceView | null>(null);
+  /** 正在编辑的空间；`null` = 弹窗关闭 */
+  const [editingTarget, setEditingTarget] = useState<NamespaceView | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [refreshedAt, setRefreshedAt] = useState<string | null>(null);
   const [refreshError, setRefreshError] = useState<string | null>(null);
@@ -275,7 +275,7 @@ export default function NamespacesPage() {
         // 而这条判定按空间走，所以系统管理员在别人的空间上也会是 false
         const canDelete = can(permissions, record.id, "namespace", "delete");
         // 改名要的是写权限（矩阵里 namespace:write 只给 admin），与删除同层
-        const canRename = can(permissions, record.id, "namespace", "write");
+        const canEdit = can(permissions, record.id, "namespace", "write");
         return (
           <span className="flex items-center gap-1">
             <Button
@@ -287,14 +287,14 @@ export default function NamespacesPage() {
             >
               {deleting ? t("namespaces.deleting") : t("namespaces.enter")}
             </Button>
-            {canRename ? (
+            {canEdit ? (
               <Button
                 type="text"
                 size="small"
                 disabled={deleting}
-                onClick={() => setRenamingTarget(record)}
+                onClick={() => setEditingTarget(record)}
               >
-                {t("nsRename.action")}
+                {t("nsEdit.action")}
               </Button>
             ) : null}
             {canDelete ? (
@@ -477,11 +477,11 @@ export default function NamespacesPage() {
         </Form>
       </Modal>
 
-      <RenameNamespaceDialog
-        namespace={renamingTarget}
-        onClose={() => setRenamingTarget(null)}
-        onRenamed={() => {
-          setRenamingTarget(null);
+      <EditNamespaceDialog
+        namespace={editingTarget}
+        onClose={() => setEditingTarget(null)}
+        onUpdated={() => {
+          setEditingTarget(null);
           void refresh();
         }}
       />

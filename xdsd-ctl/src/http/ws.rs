@@ -247,7 +247,8 @@ pub async fn upgrade(
     let events = ctx.events().clone();
     // 心跳要顺带刷新会话的最近活动时间，所以把库句柄一起带进去
     let db = ctx.db().clone();
-    ws.on_upgrade(move |socket| session(socket, actor, online, events, db))
+    let metrics = ctx.metrics();
+    ws.on_upgrade(move |socket| session(socket, actor, online, events, db, metrics))
 }
 
 /// 取票据：查询串优先（浏览器的 `new WebSocket` 只能放在 URL 里），
@@ -270,6 +271,22 @@ fn ticket_of(req: &Request) -> Option<String> {
         .filter(|value| !value.is_empty())
 }
 
+/// WebSocket 连接数守卫：构造即 +1，drop 即 -1。
+struct WsConnectionGuard(std::sync::Arc<crate::metrics::Metrics>);
+
+impl WsConnectionGuard {
+    fn new(metrics: std::sync::Arc<crate::metrics::Metrics>) -> Self {
+        metrics.ws_connections.inc();
+        Self(metrics)
+    }
+}
+
+impl Drop for WsConnectionGuard {
+    fn drop(&mut self) {
+        self.0.ws_connections.dec();
+    }
+}
+
 /// 一条连接的一生：登记在线、打个招呼，然后靠心跳和总线撑着，直到断开。
 async fn session(
     mut socket: WebSocket,
@@ -277,7 +294,10 @@ async fn session(
     online: std::sync::Arc<Online>,
     events: std::sync::Arc<Events>,
     db: xdsd_store::Db,
+    metrics: std::sync::Arc<crate::metrics::Metrics>,
 ) {
+    // 连接数守卫：握手成功后 +1，任何退出路径（正常关闭、读错误、panic）都 -1。
+    let _ws_guard = WsConnectionGuard::new(metrics);
     let session_id = actor.session_id.clone();
     let mut frames = events.subscribe();
     if let Some(user_id) = actor.user_id.as_deref() {
@@ -581,5 +601,14 @@ mod tests {
             Some("xdsd.internal".to_string())
         );
         assert_eq!(origin_host("nonsense"), None);
+    }
+
+    #[test]
+    fn connection_guard_tracks_live_sockets() {
+        let metrics = std::sync::Arc::new(crate::metrics::Metrics::default());
+        let guard = WsConnectionGuard::new(metrics.clone());
+        assert_eq!(metrics.ws_connections.get(), 1);
+        drop(guard);
+        assert_eq!(metrics.ws_connections.get(), 0);
     }
 }

@@ -275,7 +275,7 @@ export default function BasicLayout() {
         {announcement}
       </div>
 
-      <Header className="app-header flex items-center justify-between gap-4 px-6">
+      <Header className="app-header flex items-center justify-between gap-4 px-4">
         <div className="app-header__identity flex min-w-0 items-center gap-5">
           <div className="app-header__brand flex shrink-0 items-center gap-3">
             <span

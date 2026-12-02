@@ -1,4 +1,4 @@
-//! 空间 selector：注册准入与初始归属判定（纯函数，不碰存储）。
+//! 空间 selector：注册准入约束（纯函数，不碰存储）。
 //!
 //! 语法（逗号分隔、全部子句必须满足）：
 //!
@@ -9,9 +9,9 @@
 //! | `k in (a, b)` | 值属于集合 |
 //! | `k=a\|b` | 同上（沿用旧写法的兼容形式） |
 //!
-//! 归属语义：空间是**数据分区**，一个服务只属于一个空间。selector 只决定
-//! 「谁能进来」和「没写明归属时落在哪」，**不是过滤器**——归属一旦确定就固定，
-//! 标签变化不会触发迁移。
+//! 它只回答「这个客户端能不能进来」，**不参与空间归属计算**。空间归属来自令牌
+//! 绑定或显式请求；selector 为空 = 不限制。tags 由客户端自报，所以这是防误配置
+//! 的护栏，不是鉴权边界。
 
 use std::fmt;
 
@@ -73,46 +73,6 @@ impl Selector {
                 None => false,
             },
         })
-    }
-}
-
-/// 按标签判定归属的候选空间。
-#[derive(Debug, Clone)]
-pub struct Candidate<'a> {
-    pub id: &'a str,
-    /// `None` = 该空间没有 selector，不参与按标签归属
-    pub selector: Option<&'a Selector>,
-}
-
-/// 归属判定结论。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Ownership {
-    /// 没有空间匹配（调用方落默认空间）
-    None,
-    /// 恰好一个空间匹配
-    Single(String),
-    /// 多个空间匹配：**拒绝，不许猜**
-    Ambiguous(Vec<String>),
-}
-
-/// 按标签决定归属：0 个 → `None`，1 个 → `Single`，≥2 个 → `Ambiguous`（id 升序）。
-pub fn resolve(candidates: &[Candidate<'_>], tags: &[String]) -> Ownership {
-    let mut hits: Vec<String> = candidates
-        .iter()
-        .filter(|candidate| {
-            candidate
-                .selector
-                .is_some_and(|selector| selector.matches(tags))
-        })
-        .map(|candidate| candidate.id.to_string())
-        .collect();
-
-    hits.sort();
-    hits.dedup();
-    match hits.len() {
-        0 => Ownership::None,
-        1 => Ownership::Single(hits.remove(0)),
-        _ => Ownership::Ambiguous(hits),
     }
 }
 
@@ -334,52 +294,5 @@ mod tests {
         ] {
             assert!(Selector::parse(raw).is_err(), "{raw} 应被拒绝");
         }
-    }
-
-    fn candidate<'a>(id: &'a str, selector: Option<&'a Selector>) -> Candidate<'a> {
-        Candidate { id, selector }
-    }
-
-    #[test]
-    fn ownership_none_single_and_ambiguous() {
-        let hz = Selector::parse("area=hangzhou").unwrap();
-        let sh = Selector::parse("area=suzhou").unwrap();
-        let wide = Selector::parse("tier=web").unwrap();
-        let candidates = [
-            candidate("ns-hangzhou", Some(&hz)),
-            candidate("ns-suzhou", Some(&sh)),
-            candidate("ns-wide", Some(&wide)),
-            candidate("ns-plain", None),
-        ];
-
-        assert_eq!(
-            resolve(&candidates, &tags(&["area=hangzhou"])),
-            Ownership::Single("ns-hangzhou".into())
-        );
-        // 同时命中 hangzhou 与 wide → 不许猜
-        assert_eq!(
-            resolve(&candidates, &tags(&["area=hangzhou", "tier=web"])),
-            Ownership::Ambiguous(vec!["ns-hangzhou".into(), "ns-wide".into()])
-        );
-        assert_eq!(
-            resolve(&candidates, &tags(&["area=shanghai"])),
-            Ownership::None
-        );
-        // 没有 selector 的空间不参与按标签归属
-        assert_eq!(resolve(&candidates, &[]), Ownership::None);
-    }
-
-    #[test]
-    fn ambiguous_hits_are_deduped_and_sorted() {
-        let wide = Selector::parse("tier=web").unwrap();
-        let candidates = [
-            candidate("b", Some(&wide)),
-            candidate("a", Some(&wide)),
-            candidate("a", Some(&wide)),
-        ];
-        assert_eq!(
-            resolve(&candidates, &tags(&["tier=web"])),
-            Ownership::Ambiguous(vec!["a".into(), "b".into()])
-        );
     }
 }

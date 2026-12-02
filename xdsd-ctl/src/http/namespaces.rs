@@ -29,7 +29,7 @@ use xdsd_core::ads::SnapshotProvider;
 use xdsd_core::dto::{
     AddMemberRequest, CreateNamespaceRequest, DeletionStep, MemberListResponse, MemberView,
     NamespaceDeleteAccepted, NamespaceDeletionView, NamespaceListResponse, NamespaceView,
-    RenameNamespaceRequest, SetRolesRequest,
+    SetRolesRequest, UpdateNamespaceRequest,
 };
 use xdsd_core::namespace::{Namespace, Status};
 use xdsd_store::auth;
@@ -674,24 +674,39 @@ pub async fn set_member_roles(
     }
 }
 
-/// `PATCH /api/v1/namespaces/{id}`：改名。
+/// `PATCH /api/v1/namespaces/{id}`：编辑空间元数据（名称 / 标签选择器）。
 ///
-/// **必须提示影响面**：`resolve()` 允许客户端按 name 认空间，改名后仍用旧名字注册的
-/// 实例会解析失败。这里不做拦截（改名完全合法），但前端要在提交前说清楚。
-pub async fn rename(
+/// 两个字段都可选；省略 = 不变。selector 传空串 = 清空。选择器改动只影响之后的
+/// 注册归属，已有实例不迁移；前端必须在提交前说清楚。
+pub async fn update(
     State(ctx): State<Ctx>,
     Extension(actor): Extension<Actor>,
     Path(id): Path<String>,
-    Json(body): Json<RenameNamespaceRequest>,
+    Json(body): Json<UpdateNamespaceRequest>,
 ) -> Response {
+    if body.name.is_none() && body.selector.is_none() {
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "no_fields",
+            "至少提供 name 或 selector",
+        );
+    }
     let meta = audit_meta(Some(&actor));
-    match namespace::rename(ctx.db(), &meta, &id, body.name.trim()).await {
+    match namespace::update(
+        ctx.db(),
+        &meta,
+        &id,
+        body.name.as_deref(),
+        body.selector.as_deref(),
+    )
+    .await
+    {
         Ok(record) => {
             tracing::info!(
                 namespace = %record.id,
                 name = %record.name,
                 by = %actor.email,
-                "空间已改名"
+                "空间元数据已更新"
             );
             Json(view_of(&record)).into_response()
         }
@@ -706,6 +721,11 @@ pub async fn rename(
             "invalid_name",
             format!("空间名不合规：{reason:?}"),
         ),
-        Err(err) => internal(err, "空间改名"),
+        Err(namespace::Error::InvalidSelector(reason)) => error_response(
+            StatusCode::BAD_REQUEST,
+            "invalid_selector",
+            format!("标签选择器不合规：{reason}"),
+        ),
+        Err(err) => internal(err, "编辑空间"),
     }
 }

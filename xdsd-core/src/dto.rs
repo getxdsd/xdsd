@@ -497,10 +497,44 @@ pub struct StatsView {
     pub uptime_secs: u64,
     /// 当前打开的 ADS 流
     pub ads_streams: i64,
+    /// 当前打开的管理面 WebSocket 连接数
+    pub ws_connections: i64,
     /// 已下发的 DiscoveryResponse 总数
     pub ads_responses: u64,
+    /// 客户端确认（ACK）次数
+    pub ads_acks: u64,
+    /// 客户端拒收（NACK）次数
+    pub ads_nacks: u64,
+    /// 已下发的资源字节数
+    pub ads_response_bytes: u64,
     /// 当前实例总数
     pub instances: i64,
+    /// HTTP 请求总数
+    pub http_requests: u64,
+    /// 快照刷新成功次数
+    pub snapshot_refreshed: u64,
+    /// 快照因骤降被拒次数
+    pub snapshot_rejected: u64,
+    /// 快照连续被拒后强制应用次数
+    pub snapshot_forced: u64,
+    /// 快照读取失败次数
+    pub snapshot_read_failed: u64,
+    /// 快照刷新平均耗时（毫秒；没有样本时 0）
+    pub snapshot_avg_ms: f64,
+    /// 暂停期间被压下的推送次数
+    pub push_suppressed: u64,
+    /// 推送回执平均延迟（毫秒；没有样本时 0）
+    pub push_ack_avg_ms: f64,
+    /// 当前是否处于推送暂停
+    pub push_paused: bool,
+    /// 数据库连接池当前连接数
+    pub db_pool_size: i64,
+    /// 数据库连接池空闲连接数
+    pub db_pool_idle: i64,
+    /// 数据库连接池上限
+    pub db_pool_max: i64,
+    /// 进程常驻内存（字节；采样失败时为 0）
+    pub process_rss_bytes: i64,
     /// 推送回执（按空间与资源类型）
     pub push: Vec<PushStatView>,
     /// HTTP 请求计数（按路由模板与状态码）
@@ -750,7 +784,8 @@ pub struct NamespaceView {
     /// `active` / `disabling` / `deleting`
     pub status: String,
     pub is_default: bool,
-    /// 注册归属用的标签选择器；`null` = 不按标签匹配
+    /// 注册准入约束（标签表达式）；`null` / 空 = 不限制。
+    /// tags 由客户端自报，只防误配置，不是鉴权。
     pub selector: Option<String>,
     /// 空间级版本（微秒时间戳），随任何治理写操作前进
     pub version: i64,
@@ -766,15 +801,21 @@ pub struct NamespaceListResponse {
     pub namespaces: Vec<NamespaceView>,
 }
 
-/// `PATCH /api/v1/namespaces/{id}`：改名。
+/// `PATCH /api/v1/namespaces/{id}`：编辑空间元数据。
 ///
-/// 只有 name 一项：selector 改动会让「哪些注册落到这个空间」整体变化，那是另一件事，
-/// 不在「改错字」的范畴里。
+/// `name` / `selector` 都可选；省略 = 不变。selector 传空串表示清空（不限制）。
+/// selector 是注册准入约束：之后的 Join/Register 必须满足；已有实例不迁移。
+/// 标签是客户端自报，因此它只防误配置/版本入错空间，不是鉴权边界。
 #[derive(Debug, Clone, Deserialize, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export, export_to = "bindings.ts")]
-pub struct RenameNamespaceRequest {
-    pub name: String,
+pub struct UpdateNamespaceRequest {
+    #[serde(default)]
+    #[ts(optional)]
+    pub name: Option<String>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub selector: Option<String>,
 }
 
 /// `POST /api/v1/namespaces`
@@ -784,7 +825,7 @@ pub struct RenameNamespaceRequest {
 pub struct CreateNamespaceRequest {
     /// `[a-z0-9-]{1,32}`
     pub name: String,
-    /// 标签选择器（可选）；创建后注册按它决定初始归属
+    /// 注册准入约束（可选）；Join/Register 的 tags 必须满足
     pub selector: Option<String>,
 }
 

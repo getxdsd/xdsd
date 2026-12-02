@@ -46,7 +46,7 @@ import type {
 } from "#/bindings";
 import NoneValue from "@/components/NoneValue";
 import PageShell from "@/components/PageShell";
-import RenameNamespaceDialog from "@/components/RenameNamespaceDialog";
+import EditNamespaceDialog from "@/components/EditNamespaceDialog";
 import RoleManager from "@/components/RoleManager";
 import { useNamespaces } from "@/hooks/useNamespaces";
 import { type MessageKey, useI18n } from "@/i18n";
@@ -210,7 +210,7 @@ export default function NamespaceOverviewPage() {
 
   const canReadMembers = can(permissions, nsId, "member", "read");
   /** 改名要空间级写权限（矩阵里 namespace:write 只给 admin） */
-  const canRename = can(permissions, nsId, "namespace", "write");
+  const canEdit = can(permissions, nsId, "namespace", "write");
   const canWriteMembers = can(permissions, nsId, "member", "write");
   const canReadTokens = can(permissions, nsId, "token", "read");
   const canWriteTokens = can(permissions, nsId, "token", "write");
@@ -220,8 +220,8 @@ export default function NamespaceOverviewPage() {
   /** 推送回执明细：哪个版本被谁拒了、为什么 */
   const [pushResults, setPushResults] = useState<PushResultView[] | null>(null);
   const [managingRoles, setManagingRoles] = useState(false);
-  /** 正在改名的空间；`null` = 弹窗关闭 */
-  const [renamingTarget, setRenamingTarget] = useState<NamespaceView | null>(null);
+  /** 正在编辑的空间；`null` = 弹窗关闭 */
+  const [editingTarget, setEditingTarget] = useState<NamespaceView | null>(null);
   const [members, setMembers] = useState<MemberView[] | null>(null);
   const [membersError, setMembersError] = useState<string | null>(null);
   const [addingMember, setAddingMember] = useState(false);
@@ -649,9 +649,9 @@ export default function NamespaceOverviewPage() {
       <Section
         title={t("nsOverview.info.title")}
         actions={
-          canRename ? (
-            <Button size="small" icon={<IconEdit />} onClick={() => setRenamingTarget(namespace)}>
-              {t("nsRename.action")}
+          canEdit ? (
+            <Button size="small" icon={<IconEdit />} onClick={() => setEditingTarget(namespace)}>
+              {t("nsEdit.action")}
             </Button>
           ) : null
         }
@@ -681,11 +681,12 @@ export default function NamespaceOverviewPage() {
                 <NoneValue />
               )}
             </dd>
+            <p className="text-micro text-ink-3">{t("nsOverview.info.selector.hint")}</p>
           </div>
           <div className="flex flex-col gap-0.5">
             <dt className="text-micro text-ink-3">{t("nsOverview.info.version")}</dt>
             <dd className="text-meta text-ink-2 tnum" title={String(namespace.version)}>
-              {namespace.version === 0 ? "0" : formatMicros(namespace.version)}
+              {namespace.version}
             </dd>
           </div>
           <div className="flex flex-col gap-0.5">
@@ -853,7 +854,7 @@ export default function NamespaceOverviewPage() {
                         key={item.message}
                         className="flex items-baseline gap-2 text-micro text-ink-2"
                       >
-                        <span className="shrink-0 rounded-tag bg-[var(--tone-danger-soft)] px-1 text-danger tnum">
+                        <span className="shrink-0 rounded-tag bg-danger-soft px-1 text-danger tnum">
                           {item.count}
                         </span>
                         <span className="font-mono break-all">{item.message}</span>
@@ -987,11 +988,11 @@ export default function NamespaceOverviewPage() {
 
       <RoleManager nsId={nsId} open={managingRoles} onClose={() => setManagingRoles(false)} />
 
-      <RenameNamespaceDialog
-        namespace={renamingTarget}
-        onClose={() => setRenamingTarget(null)}
-        onRenamed={() => {
-          setRenamingTarget(null);
+      <EditNamespaceDialog
+        namespace={editingTarget}
+        onClose={() => setEditingTarget(null)}
+        onUpdated={() => {
+          setEditingTarget(null);
           // 页面标题与空间信息都读列表缓存，不刷新就还挂着旧名
           void refreshNamespaces();
         }}

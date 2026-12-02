@@ -6,6 +6,7 @@ use sea_orm::{
 use std::fmt;
 pub use xdsd_core::namespace::Namespace;
 use xdsd_core::namespace::{self as model, IllegalTransition, NameError, Status};
+use xdsd_core::selector::Selector;
 
 use crate::audit;
 
@@ -24,6 +25,8 @@ pub enum Error {
     Conflict,
     /// 空间名不合规。
     InvalidName(NameError),
+    /// 标签选择器不合法。
+    InvalidSelector(String),
     /// 名字已被占用。
     DuplicateName,
     /// 默认空间不可删除、不可禁用。
@@ -43,6 +46,7 @@ impl fmt::Display for Error {
             ),
             Self::Conflict => write!(f, "空间状态已被并发修改，请重试"),
             Self::InvalidName(reason) => write!(f, "空间名不合规: {reason:?}"),
+            Self::InvalidSelector(reason) => write!(f, "标签选择器不合规: {reason}"),
             Self::DuplicateName => write!(f, "空间名已被占用"),
             Self::DefaultImmutable => write!(f, "默认空间不可删除或禁用"),
         }
@@ -144,37 +148,61 @@ RETURNING {COLUMNS};
 ///
 /// 不检查 `deleting` 状态：删除按 id 走，改名不影响删除流程，也就不值得为它加一条
 /// 状态迁移规则。
-pub async fn rename(
+pub async fn update(
     db: &DatabaseConnection,
     meta: &audit::Meta,
     id: &str,
-    new_name: &str,
+    new_name: Option<&str>,
+    new_selector: Option<&str>,
 ) -> Result<Namespace, Error> {
-    model::validate_name(new_name).map_err(Error::InvalidName)?;
+    let next_name = new_name.map(str::trim);
+    if let Some(name) = next_name {
+        model::validate_name(name).map_err(Error::InvalidName)?;
+    }
+    let selector_update = match new_selector {
+        Some(raw) => {
+            let raw = raw.trim();
+            if raw.is_empty() {
+                Some(None)
+            } else {
+                Selector::parse(raw).map_err(|err| Error::InvalidSelector(err.to_string()))?;
+                Some(Some(raw.to_string()))
+            }
+        }
+        None => None,
+    };
 
     let txn = db.begin().await?;
-    // 旧名字进审计：改完之后就查不到「原来叫什么」了
-    let current = match txn
+    // 旧值进审计：改完之后就查不到「原来叫什么、原来匹配什么」了。
+    let (current_name, current_selector) = match txn
         .query_one_raw(Statement::from_sql_and_values(
             DbBackend::Postgres,
-            r#"SELECT "name"::text AS "name" FROM "xdsd"."namespaces" WHERE "id" = $1::uuid"#,
+            r#"SELECT "name"::text AS "name", "selector"
+                 FROM "xdsd"."namespaces" WHERE "id" = $1::uuid"#,
             [id.into()],
         ))
         .await?
     {
-        Some(row) => row.try_get::<String>("", "name")?,
+        Some(row) => (
+            row.try_get::<String>("", "name")?,
+            row.try_get::<Option<String>>("", "selector")?,
+        ),
         None => return Err(Error::NotFound),
     };
 
+    let next_name = next_name.unwrap_or(&current_name);
+    let next_selector = selector_update.unwrap_or(current_selector.clone());
     let stmt = Statement::from_sql_and_values(
         DbBackend::Postgres,
         format!(
             r#"UPDATE "xdsd"."namespaces"
-                  SET "name" = $2::citext, "updated_at" = now()
+                  SET "name" = $2::citext,
+                      "selector" = $3::citext,
+                      "updated_at" = now()
                 WHERE "id" = $1::uuid
             RETURNING {COLUMNS}"#
         ),
-        [id.into(), new_name.into()],
+        [id.into(), next_name.into(), next_selector.as_deref().into()],
     );
     let ns = match txn.query_one_raw(stmt).await {
         Ok(Some(row)) => map_row(&row)?,
@@ -183,17 +211,29 @@ pub async fn rename(
         Err(err) => return Err(Error::Db(err)),
     };
 
-    if current != ns.name {
+    if current_name != ns.name || current_selector != ns.selector {
         audit::insert(
             &txn,
             meta,
             &audit::Input {
                 namespace_id: Some(ns.id.clone()),
-                action: audit::action::NS_RENAME,
+                action: audit::action::NS_UPDATE,
                 resource_type: audit::resource::NAMESPACE,
                 resource_key: ns.id.clone(),
-                old_value: Some(serde_json::json!({ "name": current }).to_string()),
-                new_value: Some(serde_json::json!({ "name": ns.name }).to_string()),
+                old_value: Some(
+                    serde_json::json!({
+                        "name": current_name,
+                        "selector": current_selector,
+                    })
+                    .to_string(),
+                ),
+                new_value: Some(
+                    serde_json::json!({
+                        "name": ns.name,
+                        "selector": ns.selector,
+                    })
+                    .to_string(),
+                ),
                 xds_version: None,
             },
         )
@@ -398,31 +438,6 @@ pub async fn get_by_name(db: &DatabaseConnection, name: &str) -> Result<Option<N
         Some(row) => map_row(&row).map(Some),
         None => Ok(None),
     }
-}
-
-/// 列出配了 selector 的空间（id, name, selector）。按标签决定归属时用。
-pub async fn with_selector(
-    db: &DatabaseConnection,
-) -> Result<Vec<(String, String, String)>, Error> {
-    let stmt = Statement::from_string(
-        DbBackend::Postgres,
-        r#"SELECT "id"::text AS "id", "name", "selector"
-             FROM "xdsd"."namespaces"
-            WHERE "selector" IS NOT NULL AND "selector" <> ''
-              AND "status" <> 'deleting'
-            ORDER BY "id""#,
-    );
-    let rows = db.query_all_raw(stmt).await.map_err(Error::Db)?;
-    rows.iter()
-        .map(|row| {
-            Ok((
-                row.try_get::<String>("", "id")?,
-                row.try_get::<String>("", "name")?,
-                row.try_get::<String>("", "selector")?,
-            ))
-        })
-        .collect::<Result<Vec<_>, DbErr>>()
-        .map_err(Error::Db)
 }
 
 /// 解析外部传入的空间标识：空 = 默认空间；先按 `id`，再按 `name`。

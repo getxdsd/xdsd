@@ -60,6 +60,7 @@ pub struct Input {
 pub mod action {
     pub const NS_CREATE: &str = "namespace.create";
     pub const NS_RENAME: &str = "namespace.rename";
+    pub const NS_UPDATE: &str = "namespace.update";
     pub const NS_DELETE: &str = "namespace.delete";
     pub const NS_PUSH_PAUSED: &str = "namespace.push_paused";
     /// 灰度被冻结（自动或人工）。

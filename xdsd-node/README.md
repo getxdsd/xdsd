@@ -50,6 +50,22 @@ const handle = await client.register(
 
 `handle.close()` 只停心跳**不注销**，实例会在 TTL 到期后自然消失——等价于进程崩溃时的效果。
 
+## 准入约束
+
+空间可以配置 selector 作为注册准入约束，例如 `version=v1`。注册时把对应标签放进 `tags`：
+
+```js
+const handle = await register(client, {
+  service: "orders",
+  endpoint: "10.0.0.1:8080",
+  tags: ["version=v1"],
+});
+```
+
+`Client.connect()` 的 `Join` 探活不带 service/tags，不触发 selector 校验；真正的 `register` 会校验。标签不满足时服务端返回 `INVALID_ARGUMENT`，SDK 视为不可重试。
+
+> 标签由客户端自报，selector 用于防误配置/版本入错空间，不是身份鉴权；身份仍由数据面令牌保证。
+
 ## 读配置
 
 ```js

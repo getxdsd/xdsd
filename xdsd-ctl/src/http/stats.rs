@@ -79,7 +79,7 @@ fn allow_client_event() -> bool {
 
 /// `GET /api/v1/stats`：全局视图（所有空间 + 无空间归属的错误）。
 pub async fn global(State(ctx): State<Ctx>) -> Response {
-    build(ctx.metrics().as_ref(), None)
+    build(ctx.metrics().as_ref(), None, ctx.db())
 }
 
 /// `GET /api/v1/namespaces/{ns}/stats`：某个空间的私有切片。
@@ -87,11 +87,13 @@ pub async fn global(State(ctx): State<Ctx>) -> Response {
 /// HTTP 计数**不在**这里出现：路由模板里的空间已经被归一成 `{ns}`，硬拆意义不大；
 /// 空间页要的是「我这个空间的推送好不好、错没错」。
 pub async fn namespace(State(ctx): State<Ctx>, Path(ns): Path<String>) -> Response {
-    build(ctx.metrics().as_ref(), Some(&ns))
+    build(ctx.metrics().as_ref(), Some(&ns), ctx.db())
 }
 
-fn build(metrics: &Metrics, namespace: Option<&str>) -> Response {
+fn build(metrics: &Metrics, namespace: Option<&str>, db: &xdsd_store::Db) -> Response {
     let push = metrics.push_stats(namespace);
+    let ads_acks = push.iter().map(|(_, _, stat)| stat.acked).sum();
+    let ads_nacks = push.iter().map(|(_, _, stat)| stat.nacked).sum();
     let errors = metrics.error_stats(namespace);
     // 空间视图不给 HTTP 计数：它是全局的，切不出来也没必要假装切了
     let http = if namespace.is_some() {
@@ -99,6 +101,28 @@ fn build(metrics: &Metrics, namespace: Option<&str>) -> Response {
     } else {
         metrics.http_stats()
     };
+    let http_requests = http.iter().map(|(_, _, count)| *count).sum();
+    let snapshot_count = metrics.snapshot_duration.count();
+    let snapshot_avg_ms = if snapshot_count == 0 {
+        0.0
+    } else {
+        metrics.snapshot_duration.sum() / snapshot_count as f64 * 1000.0
+    };
+    let ack_count = metrics.push_ack_latency.count();
+    let push_ack_avg_ms = if ack_count == 0 {
+        0.0
+    } else {
+        metrics.push_ack_latency.sum() / ack_count as f64 * 1000.0
+    };
+    // 连接池是采样值：概览页请求时直接读，不依赖刚才有没有抓过 /metrics。
+    let (db_pool_size, db_pool_idle, db_pool_max) =
+        xdsd_store::pool_stats(db).unwrap_or_else(|| {
+            (
+                metrics.db_pool_size.get().max(0) as u32,
+                metrics.db_pool_idle.get().max(0) as u32,
+                metrics.db_pool_max.get().max(0) as u32,
+            )
+        });
 
     // ADS 流与实例数是进程级的 gauge，没法按空间拆；空间页拿到的是全局值，
     // 前端在空间页不展示这两项即可（这里如实给，不造假数据）
@@ -106,8 +130,25 @@ fn build(metrics: &Metrics, namespace: Option<&str>) -> Response {
     Json(StatsView {
         uptime_secs: metrics_ref.uptime_secs(),
         ads_streams: metrics_ref.ads_streams.get(),
+        ws_connections: metrics_ref.ws_connections.get(),
         ads_responses: metrics_ref.ads_responses.get(),
+        ads_acks,
+        ads_nacks,
+        ads_response_bytes: metrics_ref.response_bytes_total.get(),
         instances: metrics_ref.instances.get(),
+        http_requests,
+        snapshot_refreshed: metrics_ref.snapshot_refreshed.get(),
+        snapshot_rejected: metrics_ref.snapshot_rejected.get(),
+        snapshot_forced: metrics_ref.snapshot_forced.get(),
+        snapshot_read_failed: metrics_ref.snapshot_read_failed.get(),
+        snapshot_avg_ms,
+        push_suppressed: metrics_ref.push_suppressed.get(),
+        push_ack_avg_ms,
+        push_paused: metrics_ref.push_paused.get() != 0,
+        db_pool_size: i64::from(db_pool_size),
+        db_pool_idle: i64::from(db_pool_idle),
+        db_pool_max: i64::from(db_pool_max),
+        process_rss_bytes: crate::metrics::sample_rss_bytes().unwrap_or(0),
         push: push
             .into_iter()
             .map(|(namespace_id, kind, stat)| PushStatView {

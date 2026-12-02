@@ -79,6 +79,20 @@ Ok(())
 }
 ```
 
+## 准入约束
+
+空间可以配置 selector 作为注册准入约束，例如 `version=v1`。注册实例时必须把对应标签放进 `tags`：
+
+```rust,no_run
+# use xdsd::Registration;
+let registration = Registration::new("orders", "10.0.0.1:8080")
+    .with_tags(["version=v1"]);
+```
+
+`Client::connect()` 的 `Join` 探活不带 service/tags，不触发 selector 校验；真正的 `Register` 会校验。标签不满足时服务端返回 `INVALID_ARGUMENT`，SDK 视为不可重试，不会无限重连。
+
+> 标签由客户端自报，selector 用于防误配置/版本入错空间，不是身份鉴权；身份仍由数据面令牌保证。
+
 ## 令牌
 数据面令牌按以下顺序读取：
 

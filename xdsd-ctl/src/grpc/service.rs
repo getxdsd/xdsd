@@ -4,10 +4,9 @@ use std::sync::Arc;
 
 use tokio::sync::Mutex;
 use tonic::{Request, Response, Status};
-use tracing::warn;
 use xdsd_core::namespace::Namespace;
 use xdsd_core::registration::ValidationError;
-use xdsd_core::selector::{self, Candidate, Ownership, Selector};
+use xdsd_core::selector::Selector;
 use xdsd_proto::registry::v1::registry_server::Registry as RegistryApi;
 use xdsd_proto::registry::v1::{
     DeregisterRequest, DeregisterResponse, HeartbeatRequest, HeartbeatResponse, JoinRequest,
@@ -53,16 +52,20 @@ impl RegistryService {
         }
     }
 
-    /// 解析目标空间。`namespace` 非空 = 指定空间（要过 selector 准入），
-    /// 空 = 按标签归属，匹配不到落默认空间。
+    /// 解析目标空间，并执行空间的 selector 准入约束。
     ///
-    /// 带凭证时**凭证说了算**：空 = 凭证绑定的空间，显式写了别的空间直接拒。
-    /// selector 只在没有归属来源（开关关闭、匿名）时才用来猜。
+    /// selector 是**准入约束**（例如 `version=v1`），不是归属计算器：
+    /// - 带凭证：凭证绑定空间；仍要校验 tags 是否满足该空间的 selector；
+    /// - 不带凭证但指定空间：解析空间后校验 selector；
+    /// - 都不指定：落默认空间，同样校验默认空间的 selector。
+    ///
+    /// 不再按 tags 自动挑选空间：空间归属只来自凭证或显式请求，避免“标签猜归属”。
     async fn resolve(
         &self,
         caller: &super::auth::Caller,
         namespace: &str,
         tags: &[String],
+        admit: bool,
     ) -> Result<Namespace, Status> {
         if let Some(bound) = caller.namespace_id() {
             let claimed = if namespace.is_empty() {
@@ -81,6 +84,9 @@ impl RegistryService {
                     "凭证绑定的空间是 {bound}，与请求声明的 {claimed} 不一致"
                 )));
             }
+            if admit {
+                ensure_selector(&ns, tags)?;
+            }
             return Ok(ns);
         }
 
@@ -93,61 +99,40 @@ impl RegistryService {
                     "namespace: 未找到 `{namespace}`"
                 )));
             };
-            // 显式指定空间：标签不满足该空间的 selector 就拒绝，不做「猜一个差不多」的降级
-            if let Some(raw) = ns.selector.as_deref().filter(|raw| !raw.is_empty()) {
-                let selector = Selector::parse(raw).map_err(|err| {
-                    Status::failed_precondition(format!("空间 selector 不合法：{err}"))
-                })?;
-                if !selector.matches(tags) {
-                    return Err(Status::invalid_argument(format!(
-                        "labels 不满足空间 `{}` 的 selector `{raw}`",
-                        ns.name
-                    )));
-                }
+            if admit {
+                ensure_selector(&ns, tags)?;
             }
             return Ok(ns);
         }
 
-        // 未指定空间：按 selector 归属，0 个落默认空间，≥2 个拒绝（不许猜）
-        let rows = namespace::with_selector(&self.db).await.map_err(internal)?;
-        let parsed: Vec<(String, Selector)> = rows
-            .iter()
-            .filter_map(|(id, name, raw)| match Selector::parse(raw) {
-                Ok(selector) => Some((id.clone(), selector)),
-                Err(err) => {
-                    // 库里的 selector 坏了不能变成「谁都进得来」，也不能整条注册链路挂掉
-                    warn!(namespace = %id, name = %name, error = %err, "空间 selector 不合法，本次归属判定忽略它");
-                    None
-                }
-            })
-            .collect();
-        let candidates: Vec<Candidate<'_>> = parsed
-            .iter()
-            .map(|(id, selector)| Candidate {
-                id,
-                selector: Some(selector),
-            })
-            .collect();
-
-        match selector::resolve(&candidates, tags) {
-            Ownership::Single(id) => {
-                // 选中之后到落库之间空间可能刚进 deleting/被删：对使用侧一律「不存在」，
-                // 不透露控制面正在做什么（`with_selector` 已经过滤，这里只是补上竞态窗口）
-                match namespace::get(&self.db, &id).await.map_err(internal)? {
-                    Some(ns) if ns.status != xdsd_core::namespace::Status::Deleting => Ok(ns),
-                    _ => Err(Status::not_found("namespace: 空间不存在")),
-                }
-            }
-            Ownership::Ambiguous(ids) => Err(Status::failed_precondition(format!(
-                "labels 同时匹配多个空间（{}），请显式指定 namespace",
-                ids.join(", ")
-            ))),
-            Ownership::None => match namespace::resolve(&self.db, "").await.map_err(internal)? {
-                Some(ns) => Ok(ns),
-                None => Err(Status::not_found("namespace: 默认空间不存在")),
-            },
+        // 未指定空间也没有归属来源：默认空间是兜底；它的 selector 仍然生效。
+        let Some(ns) = namespace::resolve(&self.db, "").await.map_err(internal)? else {
+            return Err(Status::not_found("namespace: 默认空间不存在"));
+        };
+        if admit {
+            ensure_selector(&ns, tags)?;
         }
+        Ok(ns)
     }
+}
+
+/// 空间 selector 准入：tags 必须满足空间约束；空 selector = 不限制。
+///
+/// **不是鉴权**：tags 由客户端自报，能防误配置/版本入错空间，防不了恶意冒充。
+fn ensure_selector(ns: &Namespace, tags: &[String]) -> Result<(), Status> {
+    let Some(raw) = ns.selector.as_deref().filter(|raw| !raw.is_empty()) else {
+        return Ok(());
+    };
+    let selector = Selector::parse(raw).map_err(|err| {
+        Status::failed_precondition(format!("空间 `{}` 的 selector 不合法：{err}", ns.name))
+    })?;
+    if !selector.matches(tags) {
+        return Err(Status::invalid_argument(format!(
+            "labels 不满足空间 `{}` 的 selector `{raw}`",
+            ns.name
+        )));
+    }
+    Ok(())
 }
 
 /// 把这次注册记进实例生命周期表。
@@ -212,9 +197,13 @@ impl RegistryApi for RegistryService {
     async fn join(&self, request: Request<JoinRequest>) -> Result<Response<JoinResponse>, Status> {
         let caller = super::auth::caller(&request);
         let req = request.into_inner();
-        // 入网就是「定归属」的时刻：客户端只上报标签，落哪个空间由 selector 决定。
-        // 归属一旦返回，客户端后续注册必须带上 namespace_id，不再重新判定。
-        let ns = self.resolve(&caller, &req.namespace, &req.tags).await?;
+        // Join 只解析空间；service 为空 = SDK 的连接探活，不做 selector 准入。
+        // 空间归属来自凭证或显式请求，不按 tags 挑选。
+        // 真正注册时 Register 一定会带 service 和 tags，届时再做准入。
+        let admit = !req.service.trim().is_empty();
+        let ns = self
+            .resolve(&caller, &req.namespace, &req.tags, admit)
+            .await?;
 
         Ok(Response::new(JoinResponse {
             namespace_id: ns.id,
@@ -234,7 +223,9 @@ impl RegistryApi for RegistryService {
             .map(|addr| addr.ip().to_string())
             .unwrap_or_default();
         let req = request.into_inner();
-        let ns = self.resolve(&caller, &req.namespace, &req.tags).await?;
+        let ns = self
+            .resolve(&caller, &req.namespace, &req.tags, true)
+            .await?;
 
         // 稳定身份：客户端给了就用，没给回落成 `host:port`——IP 不变就还是同一个
         // 实例，IP 变了就是新实例，这比凭空生成一个 uuid 更接近事实
@@ -444,38 +435,21 @@ mod tests {
 
     /// 真 PG + 真 Redis：selector 决定归属，歧义要拒绝，显式空间要过准入。
     #[tokio::test]
-    async fn selector_decides_ownership() {
+    async fn selector_is_admission_constraint() {
         let redis_url = std::env::var("REDIS_URL").expect("测试需要 REDIS_URL");
-
         let db = crate::testdb::db().await;
 
-        // 标签带 pid，避免与库里其它测试空间的选择器互相命中
         let pid = std::process::id();
         let area = format!("area=t{pid}");
-        let tier = format!("tier=t{pid}");
         let name_a = format!("t-sel-a-{pid}");
         let name_b = format!("t-sel-b-{pid}");
-        let name_wide = format!("t-sel-w-{pid}");
 
-        let ns_a = namespace::create(
-            &db,
-            &xdsd_store::audit::Meta {
-                actor: "test@xdsd.test".into(),
-                client_ip: None,
-            },
-            &name_a,
-            Some(area.as_str()),
-            None,
-            None,
-        )
-        .await
-        .expect("建空间 A");
+        let ns_a = namespace::create(&db, &test_meta(), &name_a, Some(area.as_str()), None, None)
+            .await
+            .expect("建空间 A");
         let ns_b = namespace::create(
             &db,
-            &xdsd_store::audit::Meta {
-                actor: "test@xdsd.test".into(),
-                client_ip: None,
-            },
+            &test_meta(),
             &name_b,
             Some(&format!("area=other{pid}")),
             None,
@@ -483,20 +457,22 @@ mod tests {
         )
         .await
         .expect("建空间 B");
-        // 宽选择器：与 A 同时命中 → 歧义
-        let ns_wide = namespace::create(
-            &db,
-            &xdsd_store::audit::Meta {
-                actor: "test@xdsd.test".into(),
-                client_ip: None,
-            },
-            &name_wide,
-            Some(tier.as_str()),
-            None,
-            None,
-        )
-        .await
-        .expect("建空间 W");
+        let default_ns = namespace::ensure_default(&db, &test_meta())
+            .await
+            .expect("默认空间就绪");
+
+        // 纯函数层面：selector 只做准入，不参与归属
+        assert!(ensure_selector(&ns_a, &[area.clone()]).is_ok());
+        assert_eq!(
+            ensure_selector(&ns_b, &[area.clone()])
+                .expect_err("标签不满足 B 的 selector 必须拒绝")
+                .code(),
+            tonic::Code::InvalidArgument
+        );
+        assert!(
+            ensure_selector(&default_ns, &[]).is_ok(),
+            "空 selector 不限制"
+        );
 
         let registry = store::Registry::connect(&redis_url)
             .await
@@ -526,7 +502,7 @@ mod tests {
                 )),
             ),
             db.clone(),
-            // 本用例验证的是 selector 归属，那套逻辑只在无凭证时生效
+            // 这里覆盖无凭证路径；带凭证路径复用同一个 ensure_selector。
             false,
         ));
         let mut client = RegistryClient::connect(format!("http://{addr}"))
@@ -547,33 +523,26 @@ mod tests {
             }
         };
 
-        // 未指定空间 + 只命中 A → 落 A
+        // 不指定空间：不再按 tags 自动归属，统一落默认空间
         let joined = join("", vec![area.clone()])
             .await
             .expect("Join 失败")
             .into_inner();
-        assert_eq!(joined.namespace_id, ns_a.id, "按 selector 归属到 A");
+        assert_eq!(joined.namespace_id, default_ns.id, "不按标签猜归属");
 
-        // 命中 A 与 W → 拒绝，不许猜
-        let ambiguous = join("", vec![area.clone(), tier.clone()])
-            .await
-            .expect_err("歧义必须拒绝");
-        assert_eq!(ambiguous.code(), tonic::Code::FailedPrecondition);
-        assert!(
-            ambiguous.message().contains("多个空间"),
-            "实际: {}",
-            ambiguous.message()
-        );
-
-        // 不命中任何 selector → 默认空间
-        let default_ns = namespace::ensure_default(&db, &test_meta())
-            .await
-            .expect("默认空间就绪");
-        let joined = join("", vec![format!("nope=t{pid}")])
+        // 多个空间的 selector 同时命中也不再产生歧义：归属不参与这段判定
+        let joined = join("", vec![area.clone(), format!("area=other{pid}")])
             .await
             .expect("Join 失败")
             .into_inner();
-        assert_eq!(joined.namespace_id, default_ns.id, "匹配不到落默认空间");
+        assert_eq!(joined.namespace_id, default_ns.id);
+
+        // 显式指定 A + 标签满足 → 通过
+        let joined = join(&ns_a.id, vec![area.clone()])
+            .await
+            .expect("显式空间应通过")
+            .into_inner();
+        assert_eq!(joined.namespace_id, ns_a.id);
 
         // 显式指定 B，但标签只满足 A → 拒绝
         let rejected = join(&ns_b.id, vec![area.clone()])
@@ -586,13 +555,6 @@ mod tests {
             rejected.message()
         );
 
-        // 显式指定 A + 标签满足 → 通过
-        let joined = join(&ns_a.id, vec![area.clone()])
-            .await
-            .expect("显式空间应通过")
-            .into_inner();
-        assert_eq!(joined.namespace_id, ns_a.id);
-
         // 显式指定无 selector 的空间 → 不看标签
         let joined = join(&default_ns.id, vec![])
             .await
@@ -600,7 +562,34 @@ mod tests {
             .into_inner();
         assert_eq!(joined.namespace_id, default_ns.id);
 
-        // Register 走同一条解析：未指定空间 + 命中 A → 实例落在 A
+        // SDK 的连接探活：service 为空，不做 selector 准入
+        let probe = client
+            .join(JoinRequest {
+                namespace: ns_a.id.clone(),
+                service: String::new(),
+                tags: Vec::new(),
+            })
+            .await
+            .expect("空 service 的 Join 只解析空间，不应被 selector 拒绝")
+            .into_inner();
+        assert_eq!(probe.namespace_id, ns_a.id);
+
+        // Register 一定做 selector 准入：标签不满足就拒绝
+        let rejected = client
+            .register(RegisterRequest {
+                namespace: ns_a.id.clone(),
+                service: "orders".into(),
+                endpoint: "10.0.0.2:8080".into(),
+                health_check_url: String::new(),
+                weight: 1,
+                tags: Vec::new(),
+                instance_key: "pod-rejected".into(),
+            })
+            .await
+            .expect_err("Register 的标签不满足 selector 必须拒绝");
+        assert_eq!(rejected.code(), tonic::Code::InvalidArgument);
+
+        // Register 与 Join 走同一条准入路径
         let registered = client
             .register(RegisterRequest {
                 namespace: String::new(),
@@ -615,21 +604,14 @@ mod tests {
             .expect("Register 失败")
             .into_inner();
         assert_eq!(
-            registered.namespace_id, ns_a.id,
-            "Register 与 Join 用同一套归属规则"
+            registered.namespace_id, default_ns.id,
+            "Register 也不按标签自动归属"
         );
 
-        for ns in [&ns_a, &ns_b, &ns_wide] {
-            namespace::delete(
-                &db,
-                &xdsd_store::audit::Meta {
-                    actor: "test@xdsd.test".into(),
-                    client_ip: None,
-                },
-                ns.id.as_str(),
-            )
-            .await
-            .expect("删空间失败");
+        for ns in [&ns_a, &ns_b] {
+            namespace::delete(&db, &test_meta(), ns.id.as_str())
+                .await
+                .expect("删空间失败");
         }
         server.abort();
     }
