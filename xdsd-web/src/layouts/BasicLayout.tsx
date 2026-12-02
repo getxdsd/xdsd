@@ -328,7 +328,11 @@ export default function BasicLayout() {
             {/* 空间选择只改上下文，不过滤菜单或改动全局页面 */}
             <div className="px-5 pb-1">
               <NamespaceSwitcher
-                items={namespaces ?? []}
+                items={(namespaces ?? []).map((item) => ({
+                  id: item.id,
+                  name: item.name,
+                  isDefault: item.isDefault,
+                }))}
                 selectedId={selectedGroup}
                 label={t("nav.namespaces")}
                 placeholder={namespaceEmpty ? t("nav.group.none") : t("nav.pickNamespace")}

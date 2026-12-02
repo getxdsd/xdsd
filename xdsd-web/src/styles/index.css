@@ -230,6 +230,18 @@
   white-space: nowrap;
 }
 
+.namespace-switcher__default {
+  flex: 0 0 auto;
+  border-radius: var(--radius-tag);
+  padding: 1px 5px;
+  background: var(--brand-soft);
+  color: var(--brand-ink);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+
 .namespace-switcher__chevron {
   width: 7px;
   height: 7px;
@@ -245,11 +257,13 @@
 }
 
 .namespace-switcher__listbox {
-  position: absolute;
-  z-index: 20;
-  top: calc(100% + 8px);
+  /* Portal 到 body：侧栏有 overflow，不能再用 absolute；位置由 trigger 实时计算。 */
+  position: fixed;
+  z-index: 1000;
+  top: 0;
   left: 0;
-  width: min(300px, calc(100vw - 24px));
+  width: auto;
+  max-width: calc(100vw - 24px);
   max-height: min(320px, 70vh);
   overflow: auto;
   border: 1px solid var(--border-color);
