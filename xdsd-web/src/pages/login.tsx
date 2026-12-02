@@ -24,6 +24,7 @@ import { useEffect, useRef, useState } from "react";
 import { Navigate, useLocation, useNavigate } from "react-router";
 
 import type { LoginRequest, LoginResponse } from "#/bindings";
+import { BetaBadge } from "@/components/BetaBadge";
 import PreferenceControls from "@/components/PreferenceControls";
 import { useSessionProbe } from "@/hooks/useSessionProbe";
 import { useI18n } from "@/i18n";
@@ -182,7 +183,10 @@ export default function LoginPage() {
           <span className="text-title font-semibold text-ink-1">{brand}</span>
         </div>
 
-        <h1 className="title-display text-ink-1">{t("login.title")}</h1>
+        <div className="flex items-center gap-2">
+          <h1 className="title-display text-ink-1">{t("login.title")}</h1>
+          <BetaBadge />
+        </div>
         <p className="mt-1 text-meta text-ink-2">{t("login.hint")}</p>
         {expired ? (
           <p

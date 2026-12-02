@@ -22,6 +22,14 @@ pub fn render(
     };
 
     field("Version", env!("CARGO_PKG_VERSION").to_string());
+    field(
+        "Stage",
+        if env!("CARGO_PKG_VERSION").starts_with('0') {
+            "beta (0.x; breaking changes possible)".to_string()
+        } else {
+            "stable".to_string()
+        },
+    );
     field("Database", render_url(database_url, DATABASE_URL_KEY));
     field("Redis", render_url(redis_url, REDIS_URL_KEY));
     field(

@@ -1,6 +1,6 @@
 [package]
 name = "xdsd-cli"
-description = "xdsd 命令行工具"
+description = "xdsd 命令行工具（0.x Beta）"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

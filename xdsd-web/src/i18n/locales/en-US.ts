@@ -5,6 +5,8 @@
 const enUS = {
   "app.name": "xdsd",
   "app.subTitle": "Cloud control plane",
+  "beta.badge": "Beta · 0.x",
+  "beta.notice": "xdsd is still in the 0.x stage. APIs, protocols, configuration, resource names, and deployment may change incompatibly. Do not use it for critical production without a fallback plan; back up and read the release notes before upgrading.",
   "nav.overview": "Overview",
   "nav.namespaces": "Namespaces",
   "nav.users": "People",

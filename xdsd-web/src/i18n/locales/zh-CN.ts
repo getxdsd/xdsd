@@ -7,6 +7,8 @@ import type { MessageKey } from "..";
 const zhCN: Record<MessageKey, string> = {
   "app.name": "xdsd",
   "app.subTitle": "云管理控制台",
+  "beta.badge": "Beta · 0.x",
+  "beta.notice": "xdsd 仍处于 0.x 阶段，API、协议、配置、资源命名和部署方式都可能发生不兼容变更。请勿直接用于关键生产环境；升级前请备份并阅读 release notes。",
   "nav.overview": "全局概览",
   "nav.namespaces": "空间管理",
   "nav.users": "人员管理",

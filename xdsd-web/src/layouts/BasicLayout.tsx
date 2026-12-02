@@ -31,6 +31,7 @@ import {
 import { Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { Link, Outlet, useLocation, useNavigate } from "react-router";
 
+import { BetaBadge } from "@/components/BetaBadge";
 import CommandPalette from "@/components/CommandPalette";
 import NamespaceSwitcher from "@/components/NamespaceSwitcher";
 import PreferenceControls from "@/components/PreferenceControls";
@@ -96,8 +97,13 @@ export default function BasicLayout() {
   const { nsId, page } = parseGroupPath(pathname);
   const onGroupPage = nsId !== null;
 
-  // 选择器显示什么：分组页面以路径为准；公共页面用上次的选择
-  const selectedGroup = onGroupPage ? nsId : lastGroup;
+  // 选择器显示什么：分组页面以路径为准；公共页面优先上次选择，否则落到默认空间，
+  // 避免首屏「有空间可选但下拉框是空的」。
+  const fallbackGroup =
+    namespaces?.find((item) => item.isDefault)?.id ?? namespaces?.[0]?.id ?? undefined;
+  const selectedGroup = onGroupPage
+    ? nsId
+    : (lastGroup && namespaces?.some((item) => item.id === lastGroup) ? lastGroup : fallbackGroup);
   const currentGroup = namespaces?.find((item) => item.id === nsId);
 
   // 一个空间都没有：选择器禁用、分组菜单整组置灰（不隐藏，隐藏会让人以为功能没了）
@@ -279,8 +285,11 @@ export default function BasicLayout() {
               <IconCloud />
             </span>
             <span className="app-header__brand-copy flex min-w-0 flex-col">
-              <span className="app-header__brand-name text-subtitle font-semibold tracking-tight">
-                {brand}
+              <span className="flex items-center gap-2">
+                <span className="app-header__brand-name text-subtitle font-semibold tracking-tight">
+                  {brand}
+                </span>
+                <BetaBadge />
               </span>
               <span className="app-header__caption text-micro">{t("app.subTitle")}</span>
             </span>
@@ -317,15 +326,17 @@ export default function BasicLayout() {
         <Sider width={240} className="app-sider">
           <div className="flex h-full min-h-0 flex-col overflow-y-auto pt-4">
             {/* 空间选择只改上下文，不过滤菜单或改动全局页面 */}
-            <NamespaceSwitcher
-              items={namespaces ?? []}
-              selectedId={selectedGroup}
-              label={t("nav.namespaces")}
-              placeholder={namespaceEmpty ? t("nav.group.none") : t("nav.pickNamespace")}
-              emptyHint={namespaceEmpty ? t("nav.group.noNamespaceHint") : undefined}
-              disabled={namespaces === null || namespaceEmpty}
-              onChange={chooseGroup}
-            />
+            <div className="px-5 pb-1">
+              <NamespaceSwitcher
+                items={namespaces ?? []}
+                selectedId={selectedGroup}
+                label={t("nav.namespaces")}
+                placeholder={namespaceEmpty ? t("nav.group.none") : t("nav.pickNamespace")}
+                emptyHint={namespaceEmpty ? t("nav.group.noNamespaceHint") : undefined}
+                disabled={namespaces === null || namespaceEmpty}
+                onChange={chooseGroup}
+              />
+            </div>
 
             <nav aria-label={t("nav.group.public")} className="pb-2">
               <p className="app-sider__section-label px-5 pb-1 pt-2 text-micro font-semibold tracking-wide">

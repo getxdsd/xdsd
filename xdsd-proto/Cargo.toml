@@ -1,6 +1,6 @@
 [package]
 name = "xdsd-proto"
-description = "xdsd 的协议定义与生成代码"
+description = "xdsd 的协议定义与生成代码（0.x Beta）"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

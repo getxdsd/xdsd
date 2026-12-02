@@ -1,6 +1,6 @@
 [package]
 name = "xdsd"
-description = "xdsd 客户端 SDK：向控制面注册服务实例并读写业务配置"
+description = "xdsd 客户端 SDK：向控制面注册服务实例并读写业务配置（0.x Beta）"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

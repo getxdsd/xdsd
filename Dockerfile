@@ -32,7 +32,7 @@ RUN /usr/local/bin/xdsd --version \
     && /usr/local/bin/xdsd-ctl --version
 
 LABEL org.opencontainers.image.title="xdsd" \
-      org.opencontainers.image.description="通用 xDS 控制面" \
+      org.opencontainers.image.description="通用 xDS 控制面（0.x Beta）" \
       org.opencontainers.image.version="${XDSD_VERSION}" \
       org.opencontainers.image.licenses="MIT OR Apache-2.0" \
       org.opencontainers.image.source="${XDSD_SOURCE}"

@@ -17,7 +17,13 @@ use clap::{CommandFactory, Parser, Subcommand};
 use config::{Config, Entry};
 
 #[derive(Parser)]
-#[command(name = "xdsd", version, about = "xdsd 控制面命令行", long_about = None)]
+#[command(
+    name = "xdsd",
+    version,
+    about = "xdsd 控制面命令行（0.x Beta）",
+    long_about = None,
+    after_help = "0.x 阶段可能发生不兼容变更；请勿直接用于关键生产环境。升级前请备份并阅读 release notes。"
+)]
 struct Cli {
     /// 用哪个 registry（覆盖配置里的 current）
     #[arg(long, global = true)]

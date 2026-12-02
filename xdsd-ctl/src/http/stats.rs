@@ -164,7 +164,7 @@ pub async fn count_requests(
         .map(|path| path.as_str().to_string())
         .unwrap_or_else(|| "unmatched".to_string());
     let started = std::time::Instant::now();
-    let response = next.run(req).await;
+    let mut response = next.run(req).await;
     let status = response.status();
     let metrics = ctx.metrics();
     metrics.observe_request(&route, status.as_u16());
@@ -174,5 +174,8 @@ pub async fn count_requests(
         // 这里兜住「至少知道哪个路由在 500」
         crate::metrics::record_error("http", status.as_u16().to_string(), route, None);
     }
+    response
+        .headers_mut()
+        .insert("x-xdsd-stage", axum::http::HeaderValue::from_static("beta"));
     response
 }
