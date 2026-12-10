@@ -78,10 +78,12 @@ xdsd ctl
 
 ```bash
 docker pull ghcr.io/@REPO@:@VERSION@
+<!-- dockerhub:start -->
 docker pull @DOCKER_IMAGE@:@VERSION@
+<!-- dockerhub:end -->
 ```
 
-镜像 digest（两个仓库相同）：`@DIGEST@`
+镜像 digest：`@DIGEST@`
 
 镜像基于 `alpine:3.22`，包含：
 
@@ -114,8 +116,10 @@ docker run --rm -e DATABASE_URL=postgres://... \
 cosign verify ghcr.io/@REPO@:@VERSION@ \
   --certificate-identity-regexp '^https://github.com/@REPO@/.github/workflows/release.yml@refs/tags/[01]\..*$' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
+<!-- dockerhub:start -->
 
 cosign verify @DOCKER_IMAGE@:@VERSION@ \
   --certificate-identity-regexp '^https://github.com/@REPO@/.github/workflows/release.yml@refs/tags/[01]\..*$' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
+<!-- dockerhub:end -->
 ```

@@ -1558,18 +1558,17 @@ pub async fn resolved_namespace_with_draft(
                 continue;
             };
             for (field, field_value) in map {
-                if field != "priority" && field != "match" {
-                    if !fields.contains_key(field) {
-                        fields.insert(field.clone(), field_value.clone());
-                        effective_fields.push(PreviewFieldSource {
-                            service_name: service.clone(),
-                            field: field.clone(),
-                            value: field_value.clone(),
-                            policy_id: policy_id.clone(),
-                            policy_name: policy_name.clone(),
-                            from_draft,
-                        });
-                    }
+                // 先到的字段赢：`priority` / `match` 不是施加到资源上的字段
+                if field != "priority" && field != "match" && !fields.contains_key(field) {
+                    fields.insert(field.clone(), field_value.clone());
+                    effective_fields.push(PreviewFieldSource {
+                        service_name: service.clone(),
+                        field: field.clone(),
+                        value: field_value.clone(),
+                        policy_id: policy_id.clone(),
+                        policy_name: policy_name.clone(),
+                        from_draft,
+                    });
                 }
             }
         }

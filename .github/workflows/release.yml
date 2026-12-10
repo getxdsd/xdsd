@@ -31,7 +31,7 @@ jobs:
       version: ${{ steps.version.outputs.version }}
       prerelease: ${{ steps.version.outputs.prerelease }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: tag 与 Cargo.toml 版本一致
         id: version
         shell: bash
@@ -68,7 +68,7 @@ jobs:
       run:
         working-directory: xdsd-web
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -99,7 +99,7 @@ jobs:
           - target: aarch64-unknown-linux-musl
             arch: arm64
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       # ctl 在编译期用 rust-embed 嵌入前端产物，必须先有 dist
       - uses: actions/download-artifact@v4
@@ -175,7 +175,7 @@ jobs:
     runs-on: macos-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -220,8 +220,10 @@ jobs:
       id-token: write
     outputs:
       digest: ${{ steps.build.outputs.digest }}
+      dockerhub_enabled: ${{ steps.dockerhub.outputs.enabled }}
+      dockerhub_image: ${{ steps.dockerhub.outputs.image }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - uses: actions/download-artifact@v4
         with:
@@ -232,16 +234,31 @@ jobs:
           name: binaries-arm64
           path: dist/linux-arm64
 
-      - name: 校验 Docker Hub 凭据
+      # 没有配置就只推 ghcr.io，不把「没配镜像仓库」当成发布失败：
+      # Docker Hub 是可选的第二分发渠道，不该拦着 GitHub Release 与其它产物。
+      - name: 检测 Docker Hub 凭据
+        id: dockerhub
         env:
           DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
           DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
         run: |
           set -euo pipefail
-          if [ -z "$DOCKERHUB_USERNAME" ] || [ -z "$DOCKERHUB_TOKEN" ]; then
-            echo "::error::缺少仓库 Secret DOCKERHUB_USERNAME / DOCKERHUB_TOKEN（Docker Hub 读写令牌）"
-            exit 1
+          images="ghcr.io/${GITHUB_REPOSITORY}"
+          if [ -n "$DOCKERHUB_USERNAME" ] && [ -n "$DOCKERHUB_TOKEN" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+            echo "image=docker.io/${DOCKERHUB_USERNAME}/xdsd" >> "$GITHUB_OUTPUT"
+            images="${images}"$'\n'"docker.io/${DOCKERHUB_USERNAME}/xdsd"
+            echo "Docker Hub 推送已启用：docker.io/${DOCKERHUB_USERNAME}/xdsd"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "image=" >> "$GITHUB_OUTPUT"
+            echo "::notice::未配置 DOCKERHUB_USERNAME / DOCKERHUB_TOKEN，本次只推 ghcr.io"
           fi
+          {
+            echo "images<<XDSD_EOF"
+            printf '%s\n' "$images"
+            echo "XDSD_EOF"
+          } >> "$GITHUB_OUTPUT"
 
       # Dockerfile 里每个平台都要跑 apk add，需要 binfmt 才能构建 arm64
       - uses: docker/setup-qemu-action@v3
@@ -253,6 +270,7 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - uses: docker/login-action@v3
+        if: steps.dockerhub.outputs.enabled == 'true'
         with:
           registry: docker.io
           username: ${{ secrets.DOCKERHUB_USERNAME }}
@@ -262,9 +280,7 @@ jobs:
         id: meta
         uses: docker/metadata-action@v5
         with:
-          images: |
-            ghcr.io/${{ github.repository }}
-            docker.io/${{ secrets.DOCKERHUB_USERNAME }}/xdsd
+          images: ${{ steps.dockerhub.outputs.images }}
           tags: |
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}},enable=${{ needs.version.outputs.prerelease == 'false' }}
@@ -295,11 +311,13 @@ jobs:
       - name: 签名镜像
         env:
           DIGEST: ${{ steps.build.outputs.digest }}
-          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_IMAGE: ${{ steps.dockerhub.outputs.image }}
         run: |
           set -euo pipefail
           cosign sign --yes "ghcr.io/${GITHUB_REPOSITORY}@${DIGEST}"
-          cosign sign --yes "docker.io/${DOCKERHUB_USERNAME}/xdsd@${DIGEST}"
+          if [ -n "$DOCKERHUB_IMAGE" ]; then
+            cosign sign --yes "${DOCKERHUB_IMAGE}@${DIGEST}"
+          fi
 
   release:
     name: 发布二进制
@@ -310,7 +328,7 @@ jobs:
       contents: write
       id-token: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - uses: actions/download-artifact@v4
         with:
@@ -359,24 +377,27 @@ jobs:
           VERSION: ${{ needs.version.outputs.version }}
           REPO: ${{ github.repository }}
           IMAGE_DIGEST: ${{ needs.image.outputs.digest }}
-          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_ENABLED: ${{ needs.image.outputs.dockerhub_enabled }}
+          DOCKER_IMAGE: ${{ needs.image.outputs.dockerhub_image }}
         run: |
           set -euo pipefail
-          if [ -z "$DOCKERHUB_USERNAME" ]; then
-            echo "::error::缺少仓库 Secret DOCKERHUB_USERNAME"
-            exit 1
-          fi
           if [ -z "$IMAGE_DIGEST" ]; then
             echo "::error::镜像 job 没有产出 digest"
             exit 1
           fi
-          DOCKER_IMAGE="docker.io/${DOCKERHUB_USERNAME}/xdsd"
+          # 模板里 Docker Hub 专属段落用 `<!-- dockerhub:start/end -->` 包起来：
+          # 没配凭据时整段删掉，读者不会看到一条拉不动的镜像地址
           sed -e "s|@TAG@|${TAG}|g" \
               -e "s|@VERSION@|${VERSION}|g" \
               -e "s|@REPO@|${REPO}|g" \
               -e "s|@DOCKER_IMAGE@|${DOCKER_IMAGE}|g" \
               -e "s|@DIGEST@|${IMAGE_DIGEST}|g" \
-              .github/release-notes.md > release-notes.md
+              .github/release-notes.md \
+            | awk -v keep="${DOCKERHUB_ENABLED}" '
+                /<!-- dockerhub:start -->/ { in_block = 1; next }
+                /<!-- dockerhub:end -->/   { in_block = 0; next }
+                !in_block || keep == "true" { print }
+              ' > release-notes.md
           cat release-notes.md
 
       - name: 创建 / 更新 GitHub Release

@@ -80,10 +80,10 @@ impl WebhookQueue {
         conn: &mut MultiplexedConnection,
         timeout: Duration,
     ) -> RedisResult<bool> {
-        if let Some(reply) = read_group(conn, &self.key, "0", None).await? {
-            if acknowledge(conn, &self.key, reply).await? {
-                return Ok(true);
-            }
+        if let Some(reply) = read_group(conn, &self.key, "0", None).await?
+            && acknowledge(conn, &self.key, reply).await?
+        {
+            return Ok(true);
         }
 
         let block_ms = timeout.as_millis().clamp(1, usize::MAX as u128) as usize;

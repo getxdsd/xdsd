@@ -47,7 +47,7 @@ jobs:
       REDIS_URL: redis://127.0.0.1:6379/0
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       # build.rs 构建时调 protoc 生成；这步也是下面「生成结果同步」的前置
       - name: 安装 protoc
