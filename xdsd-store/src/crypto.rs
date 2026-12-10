@@ -7,7 +7,6 @@
 //! 单向，不泄露密钥），落库进 `secrets.key_id` 列。解密时与当前密钥的派生值
 //! 比对，不一致即密钥不匹配，fail closed。
 
-use anyhow::{Context, Result, bail};
 use base64::Engine as _;
 use chacha20poly1305::aead::{Aead, KeyInit, OsRng};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
@@ -28,6 +27,9 @@ const KEY_ID_BYTES: usize = 4;
 /// 密钥格式错误提示（hex / base64 两条解析分支共用；带生成命令，便于就地照做）
 const KEY_FORMAT_HINT: &str =
     "密文加密密钥应为 64 位 hex 或 base64（解码后 32 字节；生成：openssl rand -hex 32）";
+
+/// 加解密错误：人类可读的原因，调用方统一转成 `Error::Crypto`。
+pub type CryptoResult<T> = std::result::Result<T, String>;
 
 /// 主密钥材料（32 字节原始值 + 派生的版本标识）。
 ///
@@ -53,28 +55,28 @@ impl SecretKey {
     ///
     /// 空白输入在这里就是错误（「未配置」由调用方读环境变量时判定为 `None`，
     /// 两态不混）。
-    pub fn parse(delivered: &str) -> Result<Self> {
+    pub fn parse(delivered: &str) -> CryptoResult<Self> {
         let delivered = delivered.trim();
         if delivered.is_empty() {
-            bail!("加密密钥为空：未配置则整个功能禁用");
+            return Err("加密密钥为空：未配置则整个功能禁用".to_string());
         }
 
         let raw: Vec<u8> =
             if delivered.len() == 64 && delivered.chars().all(|c| c.is_ascii_hexdigit()) {
                 // 64 位 hex（大小写都收，归一成小写再解）
                 let lowered = delivered.to_ascii_lowercase();
-                decode_hex(&lowered).context(KEY_FORMAT_HINT)?
+                decode_hex(&lowered).map_err(|err| format!("{KEY_FORMAT_HINT}: {err}"))?
             } else {
                 // base64：带填充（44 字符）与无填充（43 字符）两种形态都收
                 use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD};
                 STANDARD
                     .decode(delivered)
                     .or_else(|_| STANDARD_NO_PAD.decode(delivered))
-                    .context(KEY_FORMAT_HINT)?
+                    .map_err(|err| format!("{KEY_FORMAT_HINT}: {err}"))?
             };
 
         if raw.len() != KEY_LEN {
-            bail!("加密密钥长度无效");
+            return Err("加密密钥长度无效".to_string());
         }
 
         let mut bytes = [0u8; KEY_LEN];
@@ -121,19 +123,19 @@ impl SecretKey {
     /// 解密 `nonce ‖ ciphertext ‖ tag` 形态的载荷。
     ///
     /// 失败 = 数据损坏 / 篡改 / 密钥不对——调用方必须 fail closed，不做猜测性恢复。
-    pub fn decrypt(&self, blob: &[u8]) -> Result<Vec<u8>> {
+    pub fn decrypt(&self, blob: &[u8]) -> CryptoResult<Vec<u8>> {
         if blob.len() < NONCE_LEN + TAG_LEN {
-            bail!(
+            return Err(format!(
                 "密文过短（{} 字节 < nonce 24 + 标签 16）：不是本格式的数据",
                 blob.len()
-            );
+            ));
         }
         let (nonce_bytes, ciphertext) = blob.split_at(NONCE_LEN);
         let nonce = XNonce::from_slice(nonce_bytes);
         let plaintext = self
             .cipher()
             .decrypt(nonce, ciphertext)
-            .map_err(|_| anyhow::anyhow!("AEAD 解密失败：数据损坏或密钥不匹配"))?;
+            .map_err(|_| "AEAD 解密失败：数据损坏或密钥不匹配".to_string())?;
         Ok(plaintext)
     }
 }
@@ -148,23 +150,23 @@ fn to_hex(bytes: &[u8]) -> String {
 }
 
 /// hex 解码
-fn decode_hex(s: &str) -> Result<Vec<u8>> {
+fn decode_hex(s: &str) -> CryptoResult<Vec<u8>> {
     let mut out = Vec::with_capacity(s.len() / 2);
     let bytes = s.as_bytes();
     for pair in bytes.as_chunks::<2>().0 {
-        let hi = hex_val(pair[0]).context("hex 非法字符")?;
-        let lo = hex_val(pair[1]).context("hex 非法字符")?;
+        let hi = hex_val(pair[0]).map_err(|_| "hex 非法字符".to_string())?;
+        let lo = hex_val(pair[1]).map_err(|_| "hex 非法字符".to_string())?;
         out.push(hi << 4 | lo);
     }
     Ok(out)
 }
 
-fn hex_val(c: u8) -> Result<u8> {
+fn hex_val(c: u8) -> CryptoResult<u8> {
     match c {
         b'0'..=b'9' => Ok(c - b'0'),
         b'a'..=b'f' => Ok(c - b'a' + 10),
         b'A'..=b'F' => Ok(c - b'A' + 10),
-        _ => bail!("非 hex 字符"),
+        _ => Err("非 hex 字符".to_string()),
     }
 }
 

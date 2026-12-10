@@ -1,4 +1,7 @@
 //! 各集成测试二进制的共享设施。
+//!
+//! 每个测试二进制都 `mod testdb;` 一次，各自用到的子集不同，未用到的不算死代码。
+#![allow(dead_code)]
 
 use tokio::sync::OnceCell;
 

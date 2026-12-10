@@ -66,7 +66,7 @@ pub enum Error {
     /// 修订号不匹配（并发编辑冲突）。
     RevConflict,
     /// 加解密失败（密钥缺失/不匹配）。
-    Crypto(anyhow::Error),
+    Crypto(String),
     /// 主密钥状态不允许该操作（如确认用户导入的密钥、导入相同密钥）。
     MasterKeyState(&'static str),
 }
@@ -140,15 +140,16 @@ pub async fn master_key_info(db: &impl sea_orm::ConnectionTrait) -> Result<Maste
         [MASTER_KEY_SETTINGS_KEY.into()],
     );
     let Some(row) = db.query_one_raw(stmt).await.map_err(Error::Db)? else {
-        return Err(Error::Crypto(anyhow::anyhow!(
+        return Err(Error::Crypto(format!(
             "密文加密主密钥未初始化（settings.{MASTER_KEY_SETTINGS_KEY} 不存在）：迁移未跑或被清掉"
         )));
     };
     let key_hex: Option<String> = row.try_get("", "key_hex").map_err(Error::Db)?;
     let Some(key_hex) = key_hex else {
-        return Err(Error::Crypto(anyhow::anyhow!(
-            "主密钥记录缺 `key` 字段：settings 值不是约定形态（{{key, origin, confirmed}}）"
-        )));
+        return Err(Error::Crypto(
+            "主密钥记录缺 `key` 字段：settings 值不是约定形态（{key, origin, confirmed}）"
+                .to_string(),
+        ));
     };
     // 迁移种的数据 origin/confirmed 恒在；防御式缺省，坏值按系统生成处理
     let origin: Option<String> = row.try_get("", "origin").map_err(Error::Db)?;
@@ -179,7 +180,7 @@ pub async fn test_snapshot_master_key(db: &impl sea_orm::ConnectionTrait) -> Res
         ))
         .await
         .map_err(Error::Db)?
-        .ok_or_else(|| Error::Crypto(anyhow::anyhow!("主密钥设置记录不存在")))?;
+        .ok_or_else(|| Error::Crypto("主密钥设置记录不存在".to_string()))?;
     row.try_get("", "value").map_err(Error::Db)
 }
 
@@ -200,7 +201,7 @@ pub async fn test_restore_master_key(
         .await
         .map_err(Error::Db)?;
     if result.rows_affected() != 1 {
-        return Err(Error::Crypto(anyhow::anyhow!("主密钥设置记录应恰好一行")));
+        return Err(Error::Crypto("主密钥设置记录应恰好一行".to_string()));
     }
     Ok(())
 }
@@ -488,7 +489,7 @@ pub async fn decrypt_by_key(
             let plain = decrypt_blob(db, &key_id, &blob).await?;
             String::from_utf8(plain)
                 .map(Some)
-                .map_err(|err| Error::Crypto(anyhow::anyhow!("明文不是 UTF-8: {err}")))
+                .map_err(|err| Error::Crypto(format!("明文不是 UTF-8: {err}")))
         }
     }
 }
@@ -501,7 +502,7 @@ async fn load_and_decrypt(db: &DatabaseConnection, stmt: Statement) -> Result<St
     let key_id: String = row.try_get("", "key_id").map_err(Error::Db)?;
     let blob: Vec<u8> = row.try_get("", "value_enc").map_err(Error::Db)?;
     let plain = decrypt_blob(db, &key_id, &blob).await?;
-    String::from_utf8(plain).map_err(|err| Error::Crypto(anyhow::anyhow!("明文不是 UTF-8: {err}")))
+    String::from_utf8(plain).map_err(|err| Error::Crypto(format!("明文不是 UTF-8: {err}")))
 }
 
 /// 现取主密钥并解密一段密文。行上的 `key_id` 与当前密钥派生值不一致 =
@@ -513,7 +514,7 @@ async fn decrypt_blob(
 ) -> Result<Vec<u8>, Error> {
     let master = master_key(db).await?;
     if master.key_id() != key_id {
-        return Err(Error::Crypto(anyhow::anyhow!(
+        return Err(Error::Crypto(format!(
             "密文密钥版本 {key_id} 与当前密钥（{}）不匹配：密钥已变更而存量未重加密",
             master.key_id()
         )));
@@ -664,13 +665,13 @@ async fn master_key_hex(txn: &impl sea_orm::ConnectionTrait) -> Result<String, E
         [MASTER_KEY_SETTINGS_KEY.into()],
     );
     let Some(row) = txn.query_one_raw(stmt).await.map_err(Error::Db)? else {
-        return Err(Error::Crypto(anyhow::anyhow!(
-            "密文加密主密钥未初始化：迁移未跑或被清掉"
-        )));
+        return Err(Error::Crypto(
+            "密文加密主密钥未初始化：迁移未跑或被清掉".to_string(),
+        ));
     };
     row.try_get::<Option<String>>("", "key_hex")
         .map_err(Error::Db)?
-        .ok_or_else(|| Error::Crypto(anyhow::anyhow!("主密钥记录缺 `key` 字段")))
+        .ok_or_else(|| Error::Crypto("主密钥记录缺 `key` 字段".to_string()))
 }
 
 fn map_row(row: &QueryResult) -> Result<SecretRecord, Error> {

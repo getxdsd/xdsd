@@ -590,20 +590,16 @@ pub struct Effective {
     pub namespaces: std::collections::HashMap<String, Vec<String>>,
 }
 
-impl Effective {
-    /// 是否在系统级拥有某动作（`act` 支持 `*`）
-    pub fn allows_system(&self, act: &str) -> bool {
-        allows(&self.system, act)
-    }
-}
-
-fn allows(perms: &[String], act: &str) -> bool {
-    perms.iter().any(|perm| {
-        let Some((_, allowed)) = perm.split_once(':') else {
-            return false;
-        };
-        allowed == act || allowed == "*"
-    })
+/// 判断扁平权限（`obj:act`）是否覆盖某动作；`*` 与 `Authorizer` 同义。
+///
+/// 系统级与空间级通用：调用方只传 `Effective` 里对应的那一段。
+pub fn permits(permissions: &[String], obj: &str, act: &str) -> bool {
+    permissions
+        .iter()
+        .filter_map(|permission| permission.split_once(':'))
+        .any(|(allowed_obj, allowed_act)| {
+            (allowed_obj == obj || allowed_obj == "*") && (allowed_act == act || allowed_act == "*")
+        })
 }
 
 /// 算出某人的有效权限。
@@ -1029,6 +1025,16 @@ mod tests {
 
     fn keys(items: &[&str]) -> Vec<String> {
         items.iter().map(|item| item.to_string()).collect()
+    }
+
+    #[test]
+    fn permits_honors_both_wildcards() {
+        assert!(permits(&keys(&["instance:read"]), "instance", "read"));
+        assert!(permits(&keys(&["*:read"]), "instance", "read"));
+        assert!(permits(&keys(&["instance:*"]), "instance", "write"));
+        assert!(!permits(&keys(&["instance:read"]), "instance", "write"));
+        assert!(!permits(&keys(&["instance:read"]), "token", "read"));
+        assert!(!permits(&keys(&["garbage"]), "instance", "read"));
     }
 
     #[test]

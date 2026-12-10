@@ -344,21 +344,15 @@ fn current_service_health(
 }
 
 fn can_read_instances(permissions: &[String]) -> bool {
-    permissions
-        .iter()
-        .any(|permission| permission == "instance:read" || permission == "*:*")
+    rbac::permits(permissions, "instance", "read")
 }
 
 fn can_read_webhook_hooks(permissions: &[String]) -> bool {
-    permissions
-        .iter()
-        .any(|permission| permission == "webhook_hook:read" || permission == "*:*")
+    rbac::permits(permissions, "webhook_hook", "read")
 }
 
 fn can_read_tokens(permissions: &[String]) -> bool {
-    permissions
-        .iter()
-        .any(|permission| permission == "token:read" || permission == "*:*")
+    rbac::permits(permissions, "token", "read")
 }
 
 fn internal(error: impl std::fmt::Display, operation: &str) -> Response {

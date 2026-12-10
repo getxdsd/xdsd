@@ -101,14 +101,6 @@ pub async fn record(db: &DatabaseConnection, result: &PushResult) -> Result<(), 
     Ok(())
 }
 
-/// 把一次类型级响应的回执累加到响应涉及的每个服务上。
-pub async fn record_service(
-    db: &DatabaseConnection,
-    result: &ServicePushResult,
-) -> Result<(), Error> {
-    record_service_many(db, std::slice::from_ref(result)).await
-}
-
 /// 批量累加服务级回执。
 ///
 /// 一次 flush 里同一版本通常有「服务数 × type_url」行，逐行 INSERT 会产生同量级的

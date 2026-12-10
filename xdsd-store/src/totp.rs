@@ -10,7 +10,6 @@
 //!   共用一个阈值），这里只负责在失败时把账记上去；
 //! - **恢复码一次性**：用掉即 `used_at`，重新生成时整批替换。
 
-use anyhow::anyhow;
 use sea_orm::{
     ConnectionTrait, DatabaseConnection, DatabaseTransaction, DbBackend, DbErr, Statement,
     TransactionTrait,
@@ -25,7 +24,7 @@ use xdsd_core::totp;
 pub enum Error {
     Db(DbErr),
     /// 种子加解密失败（密钥不对、密文损坏）。属于内部错误，对外只说「验证失败」。
-    Crypto(anyhow::Error),
+    Crypto(String),
     /// 这个账号没有两步验证记录。
     NotFound,
     /// 已经绑定过：再走一遍绑定流程等于换绑，必须先从已登录状态解绑。
@@ -166,10 +165,10 @@ pub async fn start(
     }
 
     let mut raw = [0u8; totp::SECRET_BYTES];
-    getrandom::fill(&mut raw).map_err(|err| Error::Crypto(anyhow!("取随机数失败：{err}")))?;
+    getrandom::fill(&mut raw).map_err(|err| Error::Crypto(format!("取随机数失败：{err}")))?;
     let key = crate::secret::master_key(db)
         .await
-        .map_err(|err| Error::Crypto(anyhow!("{err}")))?;
+        .map_err(|err| Error::Crypto(err.to_string()))?;
     let sealed = key.encrypt(&raw);
 
     // 重来一次就换一个种子：旧的那半截记录没有保留价值
@@ -440,17 +439,17 @@ async fn load(db: &DatabaseConnection, user_id: &str) -> Result<Option<Row>, Err
     let key_id: String = row.try_get("", "secret_key_id")?;
     let key = crate::secret::master_key(db)
         .await
-        .map_err(|err| Error::Crypto(anyhow!("{err}")))?;
+        .map_err(|err| Error::Crypto(err.to_string()))?;
     if key.key_id() != key_id {
         // 换过主密钥却没重加密这条记录：不做猜测性恢复，直接判不可用
-        return Err(Error::Crypto(anyhow!(
+        return Err(Error::Crypto(format!(
             "两步验证种子的 key_id ({key_id}) 与当前主密钥 ({}) 不一致",
             key.key_id()
         )));
     }
     let secret = key
         .decrypt(&blob)
-        .map_err(|err| Error::Crypto(anyhow!("{err}")))?;
+        .map_err(|err| Error::Crypto(err.to_string()))?;
     Ok(Some(Row {
         secret,
         confirmed_at: row.try_get("", "confirmed_at")?,
@@ -514,7 +513,7 @@ async fn replace_recovery_codes(
 /// 该走口令那套慢哈希——代价只在生成（10 枚一次）与提交时（逐枚比对）。
 fn hash_recovery_code(normalized: &str) -> Result<String, Error> {
     crate::auth::hash_password(normalized)
-        .map_err(|err| Error::Crypto(anyhow!("恢复码哈希失败：{err}")))
+        .map_err(|err| Error::Crypto(format!("恢复码哈希失败：{err}")))
 }
 
 #[cfg(test)]

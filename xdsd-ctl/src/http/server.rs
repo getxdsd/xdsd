@@ -1385,9 +1385,9 @@ mod tests {
             .await
             .expect("写回执失败");
         }
-        xdsd_store::push_result::record_service(
+        xdsd_store::push_result::record_service_many(
             &db,
-            &xdsd_store::push_result::ServicePushResult {
+            &[xdsd_store::push_result::ServicePushResult {
                 namespace_id: ns.id.clone(),
                 version: 100,
                 type_url: xdsd_core::ads::ALL_TYPES[0].to_string(),
@@ -1395,7 +1395,7 @@ mod tests {
                 ack_count: 2,
                 nack_count: 1,
                 nack_summary: Some(r#"[{"message":"listener rejected","count":1}]"#.into()),
-            },
+            }],
         )
         .await
         .expect("写服务级回执失败");

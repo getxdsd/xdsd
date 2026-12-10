@@ -100,7 +100,7 @@ async fn create_hook(db: &xdsd_store::Db, events: &[String]) -> webhook::Created
 async fn crud_lifecycle_and_validation() {
     let db = testdb::db().await;
     let _guard = TEST_LOCK.lock().await;
-    let ns = fixture(&db).await;
+    let _ns = fixture(&db).await;
 
     let created = create_hook(&db, &[]).await;
     assert_eq!(created.record.events, Vec::<String>::new());
@@ -212,7 +212,7 @@ async fn crud_lifecycle_and_validation() {
 async fn subscription_filtering() {
     let db = testdb::db().await;
     let _guard = TEST_LOCK.lock().await;
-    let ns = fixture(&db).await;
+    let _ns = fixture(&db).await;
 
     // events 为空 = 全部订阅
     let all = create_hook(&db, &[]).await;
@@ -482,7 +482,7 @@ async fn global_hooks_lifecycle() {
     assert!(login_ids.contains(&all.record.id.as_str()));
 
     // get / subscriber 按 id 查全局行（不过滤禁用）
-    let fetched = webhook::get(&db, &created.record.id)
+    webhook::get(&db, &created.record.id)
         .await
         .expect("get 失败");
     let subscriber = webhook::subscriber(&db, &created.record.id)
@@ -559,7 +559,7 @@ async fn global_hooks_lifecycle() {
 async fn namespaceless_event_context() {
     let db = testdb::db().await;
     let _guard = TEST_LOCK.lock().await;
-    let ns = fixture(&db).await;
+    let _ns = fixture(&db).await;
     let hook = create_hook(&db, &[]).await;
 
     let event = Event {

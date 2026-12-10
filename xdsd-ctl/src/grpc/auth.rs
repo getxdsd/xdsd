@@ -17,6 +17,7 @@ use std::task::{Context, Poll};
 
 use tonic::Status;
 use tonic::body::Body;
+use tonic::codegen::http;
 use tower::{Layer, Service};
 use xdsd_store::Db;
 
