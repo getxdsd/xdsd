@@ -1,6 +1,6 @@
 {
   "name": "@xdsd/sdk",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "xdsd 客户端 SDK：gRPC 客户端经 xDS 做服务发现与配置获取（0.x Beta）",
   "license": "MIT OR Apache-2.0",
   "author": "PeiYu Cui <i@cuipeiyu.com>",

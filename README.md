@@ -48,7 +48,7 @@ docker run -d --name xdsd --network xdsd \
   -e REDIS_URL=redis://xdsd-redis:6379/0 \
   -e XDSD_BOOTSTRAP_EMAIL=admin@getxdsd.com \
   -e XDSD_BOOTSTRAP_PASSWORD=change-me \
-  ghcr.io/getxdsd/xdsd:0.2.0 xdsd ctl --ui
+  ghcr.io/getxdsd/xdsd:0.2.1 xdsd ctl --ui
 ```
 
 打开 <http://127.0.0.1:15001/> 进入管理台。首次启动（空库）需要用 `XDSD_BOOTSTRAP_EMAIL` / `XDSD_BOOTSTRAP_PASSWORD` 创建管理员；之后可以移除这两个变量。示例口令仅用于本地启动，生产环境请替换。
@@ -108,14 +108,14 @@ Rust SDK 见 [`xdsd-rust`](xdsd-rust)，Node.js SDK 见 [`xdsd-node`](xdsd-node)
 镜像默认执行 `xdsd ctl`，不启用管理台；需要管理台时显式传入 `xdsd ctl --ui`：
 
 ```bash
-docker run --rm ... ghcr.io/getxdsd/xdsd:0.2.0 xdsd ctl --ui
+docker run --rm ... ghcr.io/getxdsd/xdsd:0.2.1 xdsd ctl --ui
 ```
 
 镜像中还包含 `xdsd-ctl`、`migration` 和 `xdsd` CLI，可以直接执行：
 
 ```bash
-docker run --rm -e DATABASE_URL=... ghcr.io/getxdsd/xdsd:0.2.0 migration status
-docker run --rm ghcr.io/getxdsd/xdsd:0.2.0 xdsd --version
+docker run --rm -e DATABASE_URL=... ghcr.io/getxdsd/xdsd:0.2.1 migration status
+docker run --rm ghcr.io/getxdsd/xdsd:0.2.1 xdsd --version
 ```
 
 ## 配置

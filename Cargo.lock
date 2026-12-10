@@ -1914,7 +1914,7 @@ dependencies = [
 
 [[package]]
 name = "migration"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "sea-orm",
  "sea-orm-migration",
@@ -4446,7 +4446,7 @@ checksum = "3ad82d2a33cdc9674dc7465672f271e096168fcdbe0f799d9e6db8c5892679dc"
 
 [[package]]
 name = "xdsd"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "serde",
  "serde_yaml_ng",
@@ -4461,7 +4461,7 @@ dependencies = [
 
 [[package]]
 name = "xdsd-cli"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "clap",
  "rpassword",
@@ -4472,7 +4472,7 @@ dependencies = [
 
 [[package]]
 name = "xdsd-core"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "data-encoding",
  "envoy-types",
@@ -4487,7 +4487,7 @@ dependencies = [
 
 [[package]]
 name = "xdsd-ctl"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "axum",
  "chrono",
@@ -4515,7 +4515,7 @@ dependencies = [
 
 [[package]]
 name = "xdsd-proto"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "prost",
  "tonic",
@@ -4525,7 +4525,7 @@ dependencies = [
 
 [[package]]
 name = "xdsd-store"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "argon2",
  "base64 0.22.1",

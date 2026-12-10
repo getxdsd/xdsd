@@ -22,7 +22,7 @@ register = []
 tls = ["tonic/tls-ring", "tonic/tls-native-roots"]
 
 [dependencies]
-xdsd-proto = { version = "0.2.0", path = "../xdsd-proto" }
+xdsd-proto = { version = "0.2.1", path = "../xdsd-proto" }
 # `Channel` / `Streaming` / metadata 全部来自这里，故 tonic 0.14 出现在公开 API 中
 tonic = { workspace = true }
 tokio = { workspace = true, features = ["rt", "sync", "time"] }
