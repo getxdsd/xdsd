@@ -33,7 +33,7 @@ sea-orm = { version = "2.0", default-features = false, features = [
     "runtime-tokio-rustls",
 ] }
 # 哈希：SHA-256 用于审计链、webhook 签名、主密钥指纹与 TOTP
-sha2 = "0.10"
+sha2 = "0.11"
 
 # 发布产物在构建时剥符号：cross 构建不需要再找目标架构的 strip 工具。
 # 代价是 release 二进制的 panic 回溯没有符号；要排障时用 debug 构建。
