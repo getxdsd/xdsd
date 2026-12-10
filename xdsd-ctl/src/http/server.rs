@@ -18,9 +18,9 @@ use super::auth::{
 };
 use super::{
     Ctx, audits, availability, avatar, badge, cli, combined, configs, dashboard, etag, gray,
-    healthz, instance_events, instances, namespaces, not_found, policy, push_results, readyz,
-    require_auth, require_host, roles, secrets, settings, stats, timeline, tokens, ui, users,
-    webhook_hooks, ws,
+    healthz, instance_events, instances, metrics, namespaces, not_found, policy, push_results,
+    readyz, require_auth, require_host, roles, secrets, settings, stats, timeline, tokens, ui,
+    users, webhook_hooks, ws,
 };
 
 /// 管理 HTTP API 与 Web UI 的端口。
@@ -77,7 +77,7 @@ fn router(ctx: Ctx) -> Router {
         // 系统角色：整体替换（界面上是勾选框，提交即最终态）
         .route("/users/{key}/roles", axum::routing::put(users::set_roles))
         .route("/dashboard", get(dashboard::summary))
-        // 运行状况：内存指标的全局视图（与 :9100 同源，控制台不用装 Prometheus）
+        // 运行状况：内存指标的全局视图（与 `/metrics` 同源，控制台不用装 Prometheus）
         .route("/stats", get(stats::global))
         .route("/namespaces/{ns}/stats", get(stats::namespace))
         // 前端错误上报：只要已登录就能报自己的，不额外要权限
@@ -298,6 +298,7 @@ fn router(ctx: Ctx) -> Router {
     let app = Router::new()
         .route("/healthz", get(healthz))
         .route("/readyz", get(readyz))
+        .route("/metrics", get(metrics::metrics))
         // 徽章：免鉴权、只读、只暴露聚合状态。
         //
         // 放在 `/api/badge` 而不是根路径：前端只代理 `/api`，根路径的徽章会落到 SPA 的

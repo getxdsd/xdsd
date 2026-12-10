@@ -127,7 +127,7 @@ fn main() {
 /// 3. 版本计数器就位 —— 由 `namespaces.version` 行内维护，无独立对象
 /// 4. 空间载入
 /// 5. 首份快照
-/// 6. 绑定常开面 —— gRPC、管理面、指标面
+/// 6. 绑定常开面 —— gRPC 与管理 HTTP（含指标出口）
 /// 7. 置就绪，`/readyz` 从此返回 200
 async fn run(database_url: String, redis_url: String, ui_enabled: bool, hosts: HostPolicy) -> i32 {
     if let Err(err) = xdsd_store::migrate(&database_url).await {
@@ -518,7 +518,7 @@ async fn run(database_url: String, redis_url: String, ui_enabled: bool, hosts: H
     // Webhook 投递循环：领取 outbox 里到期的投递，逐条并发发出
     tokio::spawn(std::sync::Arc::clone(&ctx.webhooks()).run());
 
-    // 任一端口绑不上即退出；先 gRPC，再管理面，最后指标面
+    // 任一端口绑不上即退出；先 gRPC，再管理面（指标挂在管理面上）
     let service = grpc::service::RegistryService::new(db.clone(), registry, heartbeat_ms)
         .with_signals((*signals).clone())
         .with_seen(std::sync::Arc::clone(&seen));
@@ -555,7 +555,6 @@ async fn run(database_url: String, redis_url: String, ui_enabled: bool, hosts: H
         .await,
     );
     let mut server_task = Some(http::server::run(ctx.clone()).await);
-    let mut metrics_task = Some(http::metrics::run(ctx.clone()).await);
     let mut refresh_task = Some(tokio::spawn(refresher.run(refresh_fallback)));
     let mut push_task = Some(tokio::spawn(recorder.clone().run()));
 
@@ -660,12 +659,6 @@ async fn run(database_url: String, redis_url: String, ui_enabled: bool, hosts: H
                 server_task = None;
                 break;
             }
-            result = async { metrics_task.as_mut().expect("已判定存在").await },
-                if metrics_task.is_some() =>
-            {
-                report_exit("指标服务", result);
-                metrics_task = None;
-            }
             result = async { refresh_task.as_mut().expect("已判定存在").await },
                 if refresh_task.is_some() =>
             {
@@ -716,9 +709,6 @@ async fn run(database_url: String, redis_url: String, ui_enabled: bool, hosts: H
     recorder.flush().await;
 
     if let Some(task) = refresh_task {
-        task.abort();
-    }
-    if let Some(task) = metrics_task {
         task.abort();
     }
     if let Some(task) = server_task {

@@ -1,37 +1,34 @@
-//! HTTP 面：两个服务共用的部分（端口、状态、探针、中间件、错误体）。
-//!
-//! - `server`：管理面（`/api/v1/*`、探针）
-//! - `metrics`：指标面（`/metrics`、探针）
+//! 管理 HTTP 面：路由、状态、探针、中间件与错误体。
 
-pub mod audits;
-pub mod auth;
-pub mod authorize;
-pub mod availability;
-pub mod avatar;
-pub mod badge;
-pub mod cli;
-pub mod combined;
-pub mod configs;
-pub mod dashboard;
-pub mod etag;
-pub mod gray;
-pub mod instance_events;
-pub mod instances;
-pub mod metrics;
-pub mod namespaces;
-pub mod policy;
-pub mod push_results;
-pub mod roles;
-pub mod secrets;
-pub mod server;
-pub mod settings;
-pub mod stats;
-pub mod timeline;
-pub mod tokens;
-pub mod ui;
-pub mod users;
-pub mod webhook_hooks;
-pub mod ws;
+pub(super) mod audits;
+pub(super) mod auth;
+pub(super) mod authorize;
+pub(super) mod availability;
+pub(super) mod avatar;
+pub(super) mod badge;
+pub(super) mod cli;
+pub(super) mod combined;
+pub(super) mod configs;
+pub(super) mod dashboard;
+pub(super) mod etag;
+pub(super) mod gray;
+pub(super) mod instance_events;
+pub(super) mod instances;
+pub(super) mod metrics;
+pub(super) mod namespaces;
+pub(super) mod policy;
+pub(super) mod push_results;
+pub(super) mod roles;
+pub(super) mod secrets;
+pub(super) mod server;
+pub(super) mod settings;
+pub(super) mod stats;
+pub(super) mod timeline;
+pub(super) mod tokens;
+pub(super) mod ui;
+pub(super) mod users;
+pub(super) mod webhook_hooks;
+pub(super) mod ws;
 
 use axum::extract::{ConnectInfo, Request, State};
 use axum::http::{StatusCode, header};

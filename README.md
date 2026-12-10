@@ -43,7 +43,7 @@ docker run -d --name xdsd-redis --network xdsd redis:7
 
 # xdsd
 docker run -d --name xdsd --network xdsd \
-  -p 15000:15000 -p 15001:15001 -p 9100:9100 \
+  -p 15000:15000 -p 15001:15001 \
   -e DATABASE_URL=postgres://xdsd:xdsd@xdsd-pg:5432/xdsd \
   -e REDIS_URL=redis://xdsd-redis:6379/0 \
   -e XDSD_BOOTSTRAP_EMAIL=admin@getxdsd.com \
@@ -60,8 +60,7 @@ docker run -d --name xdsd --network xdsd \
 | 端口 | 协议 | 用途 |
 |---|---|---|
 | 15000 | gRPC | 服务注册、配置读取、ADS |
-| 15001 | HTTP | 管理 API、健康检查、Web 管理台 |
-| 9100 | HTTP | Prometheus 指标 |
+| 15001 | HTTP | 管理 API、健康检查、Prometheus 指标、Web 管理台 |
 
 ## 使用
 
@@ -138,7 +137,7 @@ docker run --rm ghcr.io/getxdsd/xdsd:0.2.0 xdsd --version
 
 - 健康检查：`GET :15001/healthz`、`GET :15001/readyz`
 - `/readyz` 会每 30 秒探活一次 PG / Redis；连续 2 次失败才返回 503，恢复后自动回到 200
-- Prometheus 指标：`GET :9100/metrics`
+- Prometheus 指标：`GET :15001/metrics`（免鉴权，随管理端口的网络边界暴露）
 
 ## 许可
 

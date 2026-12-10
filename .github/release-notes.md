@@ -91,12 +91,12 @@ docker pull @DOCKER_IMAGE@:@VERSION@
 
 ```bash
 # 默认启动控制面（不带管理台）：tini -- xdsd ctl
-docker run --rm -p 15000:15000 -p 15001:15001 -p 9100:9100 \
+docker run --rm -p 15000:15000 -p 15001:15001 \
   -e DATABASE_URL=postgres://... -e REDIS_URL=redis://... \
   ghcr.io/@REPO@:@VERSION@
 
 # 需要管理台时显式加 --ui
-docker run --rm -p 15000:15000 -p 15001:15001 -p 9100:9100 \
+docker run --rm -p 15000:15000 -p 15001:15001 \
   -e DATABASE_URL=postgres://... -e REDIS_URL=redis://... \
   ghcr.io/@REPO@:@VERSION@ xdsd ctl --ui
 

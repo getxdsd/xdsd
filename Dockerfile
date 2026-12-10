@@ -45,7 +45,7 @@ ENV HOME=/var/lib/xdsd \
     XDSD_CLI_CONFIG_DIR=/var/lib/xdsd/config \
     RUST_LOG=info,sqlx=warn,sea_orm=warn,hyper=warn
 
-EXPOSE 15000 15001 9100
+EXPOSE 15000 15001
 
 # /readyz 依赖 PG / Redis：容器编排可以把“依赖没齐”与“进程挂了”分开处理。
 HEALTHCHECK --interval=30s --timeout=3s --start-period=20s --retries=3 \

@@ -4,7 +4,7 @@
 #
 # 覆盖 OPS-03 的四类场景（Redis 主从切换用「TCP 挂起」代替，理由见 D 段）。
 # 全程只用 docker + curl：临时 PG/Redis、临时 XDG_CONFIG_HOME、ctl 用临时端口之外
-# 的默认端口（15001/9100），跑完清理。
+# 的默认端口（15000/15001），跑完清理。
 #
 # 用法：scripts/drill.sh
 #
@@ -39,7 +39,7 @@ ok() { echo "  ✓ $*"; }
 
 # 端口被占用时不要硬上：本机可能正跑着一个 ctl，两个进程抢同一个端口
 require_free_ports() {
-  for port in 15000 15001 9100; do
+  for port in 15000 15001; do
     if lsof -nP -iTCP:"$port" -sTCP:LISTEN >/dev/null 2>&1; then
       echo "错误：端口 ${port} 已被占用（像是本机已有 ctl 在跑），先停掉再来演练" >&2
       exit 1
