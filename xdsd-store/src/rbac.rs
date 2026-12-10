@@ -13,6 +13,7 @@
 //!
 //! 代码里**没有任何 admin 特判**：管理员的全部能力也来自数据库里给它那几行策略。
 
+use casbin::{CoreApi, MgmtApi};
 use sea_orm::{ConnectionTrait, DatabaseConnection, DbBackend, DbErr, Statement, TransactionTrait};
 use std::fmt;
 
@@ -38,6 +39,8 @@ pub enum Error {
     BuiltinRole(String),
     /// 角色 key 不合法或已被占用。
     InvalidRole(String),
+    /// 策略引擎（模型解析、策略装载）出错。
+    Policy(String),
 }
 
 impl fmt::Display for Error {
@@ -47,6 +50,7 @@ impl fmt::Display for Error {
             Self::UnknownRole(role) => write!(f, "角色不存在: {role}"),
             Self::BuiltinRole(role) => write!(f, "内置角色不可修改: {role}"),
             Self::InvalidRole(reason) => write!(f, "角色不合法: {reason}"),
+            Self::Policy(reason) => write!(f, "策略引擎错误: {reason}"),
         }
     }
 }
@@ -89,9 +93,10 @@ pub struct RoleRecord {
 /// 表按 casbin 的标准结构放六列（`v0..v5`），外部工具读写时不会因为缺列报错；
 /// 本项目用 `v0..v3`（role / dom / obj / act），`v4..v5` 恒为 `NULL`。
 ///
-/// 单独成一层是因为「策略从哪来」与「怎么判定」是两件事：判定逻辑在
-/// [`Authorizer`] 里，来源在这里。将来要热重载、换来源、或给测试塞内存实现，
-/// 只动这一层。
+/// 单独成一层是因为「策略从哪来」与「怎么判定」是两件事：来源在这里（实现
+/// casbin 的 `Adapter`），判定在 [`Authorizer`] 持有的引擎里。
+/// 换来源（文件、内存、别的库）只动这一层。
+#[derive(Clone)]
 pub struct PolicyAdapter {
     db: DatabaseConnection,
 }
@@ -195,49 +200,187 @@ impl PolicyAdapter {
     }
 }
 
-/// 已装载的矩阵，可热重载。
+/// 策略模型（casbin 的 domain 模型 / RBAC with domains）。
+///
+/// **这是权限语义的唯一声明**：角色能不能在某个域里对某个对象做某个动作，由下面的
+/// matcher 决定，不再散落在 Rust 代码里。`p.dom == "*"` 表示该策略在任何域生效
+/// （内置角色就是这么写的）。
+pub const MODEL_CONF: &str = r#"
+[request_definition]
+r = sub, dom, obj, act
+
+[policy_definition]
+p = sub, dom, obj, act
+
+[policy_effect]
+e = some(where (p.eft == allow))
+
+[matchers]
+m = r.sub == p.sub && (r.dom == p.dom || p.dom == "*") && r.obj == p.obj && (r.act == p.act || p.act == "*")
+"#;
+
+/// 只读适配器：把 `casbin_rule` 的行喂给引擎。
+///
+/// **写入一律返回 `false`（= 没写）**：策略的写路径必须走 [`PolicyAdapter::set_role_policies`]
+/// ——那里才有事务与审计。引擎侧的 `save_policy` / `clear_policy` 直接报错，
+/// 免得有人以为调它能落库。
+#[async_trait::async_trait]
+impl casbin::Adapter for PolicyAdapter {
+    async fn load_policy(&mut self, model: &mut dyn casbin::Model) -> casbin::Result<()> {
+        let policies = self.load().await.map_err(|err| {
+            casbin::error::ModelError::Other(format!("读 casbin_rule 失败: {err}"))
+        })?;
+        for policy in policies {
+            model.add_policy(
+                "p",
+                "p",
+                vec![policy.role, policy.dom, policy.obj, policy.act],
+            );
+        }
+        Ok(())
+    }
+
+    async fn load_filtered_policy<'a>(
+        &mut self,
+        model: &mut dyn casbin::Model,
+        _filter: casbin::Filter<'a>,
+    ) -> casbin::Result<()> {
+        // 策略量很小，过滤装载没有收益；语义保持「全量」
+        self.load_policy(model).await
+    }
+
+    async fn save_policy(&mut self, _model: &mut dyn casbin::Model) -> casbin::Result<()> {
+        Err(write_unsupported())
+    }
+
+    async fn clear_policy(&mut self) -> casbin::Result<()> {
+        Err(write_unsupported())
+    }
+
+    fn is_filtered(&self) -> bool {
+        false
+    }
+
+    async fn add_policy(
+        &mut self,
+        _sec: &str,
+        _ptype: &str,
+        _rule: Vec<String>,
+    ) -> casbin::Result<bool> {
+        Ok(false)
+    }
+
+    async fn add_policies(
+        &mut self,
+        _sec: &str,
+        _ptype: &str,
+        _rules: Vec<Vec<String>>,
+    ) -> casbin::Result<bool> {
+        Ok(false)
+    }
+
+    async fn remove_policy(
+        &mut self,
+        _sec: &str,
+        _ptype: &str,
+        _rule: Vec<String>,
+    ) -> casbin::Result<bool> {
+        Ok(false)
+    }
+
+    async fn remove_policies(
+        &mut self,
+        _sec: &str,
+        _ptype: &str,
+        _rules: Vec<Vec<String>>,
+    ) -> casbin::Result<bool> {
+        Ok(false)
+    }
+
+    async fn remove_filtered_policy(
+        &mut self,
+        _sec: &str,
+        _ptype: &str,
+        _field_index: usize,
+        _field_values: Vec<String>,
+    ) -> casbin::Result<bool> {
+        Ok(false)
+    }
+}
+
+fn write_unsupported() -> casbin::Error {
+    casbin::error::ModelError::Other(
+        "策略写入必须走 set_role_policies（需要事务与审计），adapter 不支持整份回写".to_owned(),
+    )
+    .into()
+}
+
+/// 已装载的矩阵（casbin 引擎），可热重载。
 ///
 /// 策略存在 `casbin_rule` 里，而管理面能改它（自定义角色）。判定必须看到改动，
-/// 否则「刚建的权限要重启才生效」——所以内部是可替换的快照，`reload` 换掉整份。
-///
-/// 读路径每请求都会走，所以只加一把读锁、匹配逻辑是纯函数：无竞争时开销可忽略，
-/// 也避免了「多拿几次锁」。
+/// 否则「刚建的权限要重启才生效」——所以内部是一份可替换的快照：`reload` 重建
+/// 引擎后换掉 `Arc`，读路径只读一次锁再 clone，判定本身不加锁。
 pub struct Authorizer {
-    rows: std::sync::RwLock<Vec<Policy>>,
+    enforcer: std::sync::RwLock<std::sync::Arc<casbin::Enforcer>>,
 }
 
 impl Authorizer {
-    /// 从策略来源装载矩阵。
+    /// 从策略来源装载矩阵（模型见 [`MODEL_CONF`]）。
     ///
     /// **不留兜底**：库里没有策略就是空矩阵，所有请求都会被拒。这是刻意的——
     /// 有兜底时，「策略被误删」会表现为「权限悄悄回到默认」，没人会发现；
     /// 没有兜底时，它是明确的全站不可用，运维立刻看得见。启动时会打一条警告。
     pub async fn load(adapter: &PolicyAdapter) -> Result<Self, Error> {
+        let enforcer = Self::from_adapter(adapter).await?;
         Ok(Self {
-            rows: std::sync::RwLock::new(adapter.load().await?),
+            enforcer: std::sync::RwLock::new(std::sync::Arc::new(enforcer)),
         })
+    }
+
+    async fn from_adapter(adapter: &PolicyAdapter) -> Result<casbin::Enforcer, Error> {
+        let model = casbin::DefaultModel::from_str(MODEL_CONF)
+            .await
+            .map_err(Self::engine_error)?;
+        casbin::Enforcer::new(model, adapter.clone())
+            .await
+            .map_err(Self::engine_error)
+    }
+
+    /// 空矩阵（只有模型、没有任何策略）。
+    async fn empty() -> Result<casbin::Enforcer, Error> {
+        let model = casbin::DefaultModel::from_str(MODEL_CONF)
+            .await
+            .map_err(Self::engine_error)?;
+        casbin::Enforcer::new(model, casbin::MemoryAdapter::default())
+            .await
+            .map_err(Self::engine_error)
+    }
+
+    fn engine_error(err: casbin::Error) -> Error {
+        Error::Policy(err.to_string())
     }
 
     /// 重新从库里装载整份矩阵。写策略之后必须调它，否则进程内还是旧快照。
     ///
     /// 换整份而不是增量：策略总量很小（几十行），整份替换不会出现「删了又加回」
-    /// 这种中间态，也不用维护增删的边界情况。读取失败时清空旧矩阵，避免撤销后的
-    /// 旧权限继续生效。
+    /// 这种中间态。读取失败时清空旧矩阵，避免撤销后的旧权限继续生效。
     pub async fn reload(&self, adapter: &PolicyAdapter) -> Result<(), Error> {
-        self.replace(adapter.load().await)
+        match Self::from_adapter(adapter).await {
+            Ok(enforcer) => {
+                *self.enforcer.write().expect("策略锁中毒") = std::sync::Arc::new(enforcer);
+                Ok(())
+            }
+            Err(err) => {
+                if let Ok(empty) = Self::empty().await {
+                    *self.enforcer.write().expect("策略锁中毒") = std::sync::Arc::new(empty);
+                }
+                Err(err)
+            }
+        }
     }
 
-    fn replace(&self, loaded: Result<Vec<Policy>, Error>) -> Result<(), Error> {
-        let rows = match loaded {
-            Ok(rows) => rows,
-            Err(err) => {
-                *self.rows.write().expect("策略锁中毒") = Vec::new();
-                return Err(err);
-            }
-        };
-        let mut guard = self.rows.write().expect("策略锁中毒");
-        *guard = rows;
-        Ok(())
+    fn snapshot(&self) -> std::sync::Arc<casbin::Enforcer> {
+        std::sync::Arc::clone(&self.enforcer.read().expect("策略锁中毒"))
     }
 
     /// 这些角色里**任意一个**能对 `obj` 做 `act` 就放行。
@@ -245,33 +388,26 @@ impl Authorizer {
     /// 一个人在同一作用域可以持有多个角色，权限取并集——和主流 RBAC
     /// （K8s 给同一 namespace 绑多个 Role）一致。
     pub fn allows_any(&self, roles: &[String], dom: &str, obj: &str, act: &str) -> bool {
-        let rows = self.rows.read().expect("策略锁中毒");
+        let enforcer = self.snapshot();
         roles
             .iter()
-            .any(|role| Self::matches(&rows, role, dom, obj, act))
+            .any(|role| Self::permits(&enforcer, role, dom, obj, act))
     }
 
     /// 单个角色能不能在 `dom` 下对 `obj` 做 `act`。
     ///
     /// 白名单语义：矩阵里没有的一律拒绝，包括未知对象、未知动作、拼错的动作名。
-    /// 与 casbin 模型的对应关系：
-    /// `m = r.sub == p.sub && (r.dom == p.dom || p.dom == "*") && r.obj == p.obj && (r.act == p.act || p.act == "*")`
     pub fn allows(&self, role: &str, dom: &str, obj: &str, act: &str) -> bool {
-        let rows = self.rows.read().expect("策略锁中毒");
-        Self::matches(&rows, role, dom, obj, act)
+        Self::permits(&self.snapshot(), role, dom, obj, act)
     }
 
-    /// 纯匹配：调用方已持有快照，避免在一轮判定里反复加锁。
-    fn matches(rows: &[Policy], role: &str, dom: &str, obj: &str, act: &str) -> bool {
-        if !ACTIONS.contains(&act) {
-            return false;
-        }
-        rows.iter().any(|row| {
-            row.role == role
-                && (row.dom == dom || row.dom == SYSTEM_DOMAIN)
-                && row.obj == obj
-                && (row.act == "*" || row.act == act)
-        })
+    /// 交给引擎判定。
+    ///
+    /// 动作名先过 [`ACTIONS`]：矩阵里的 `p.act = "*"` 只在这几个动作内生效，
+    /// 否则把 `write` 拼成 `wirte` 时管理员照常通过、精确授权的角色被拒，
+    /// 权限边界会随拼写漂移。
+    fn permits(enforcer: &casbin::Enforcer, role: &str, dom: &str, obj: &str, act: &str) -> bool {
+        ACTIONS.contains(&act) && enforcer.enforce((role, dom, obj, act)).unwrap_or(false)
     }
 
     /// 创建者能否把这些策略授予别人：每条 `(obj, act)` 都必须在他自己的权限内。
@@ -284,14 +420,13 @@ impl Authorizer {
         dom: &str,
         policies: &[(String, String)],
     ) -> bool {
-        let rows = self.rows.read().expect("策略锁中毒");
+        let enforcer = self.snapshot();
         policies.iter().all(|(obj, act)| {
             let allowed = |action: &str| {
                 creator_roles
                     .iter()
-                    .any(|role| Self::matches(&rows, role, dom, obj, action))
+                    .any(|role| Self::permits(&enforcer, role, dom, obj, action))
             };
-            // `*` 展开成逐个动作：否则「只有 config:read」的人能授出 config:*
             if act == "*" {
                 ACTIONS.iter().all(|action| allowed(action))
             } else {
@@ -302,11 +437,32 @@ impl Authorizer {
 
     /// 矩阵条数（启动摘要与测试用）。
     pub fn len(&self) -> usize {
-        self.rows.read().expect("策略锁中毒").len()
+        self.snapshot().get_policy().len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.rows.read().expect("策略锁中毒").is_empty()
+        self.len() == 0
+    }
+
+    /// 用一组现成的策略构造（测试用，不碰数据库）。
+    #[cfg(test)]
+    async fn from_policies(policies: &[Policy]) -> Self {
+        let mut enforcer = Self::empty().await.expect("模型应能解析");
+        enforcer.enable_auto_save(false);
+        for policy in policies {
+            enforcer
+                .add_policy(vec![
+                    policy.role.clone(),
+                    policy.dom.clone(),
+                    policy.obj.clone(),
+                    policy.act.clone(),
+                ])
+                .await
+                .expect("加策略失败");
+        }
+        Self {
+            enforcer: std::sync::RwLock::new(std::sync::Arc::new(enforcer)),
+        }
     }
 }
 
@@ -1027,6 +1183,74 @@ mod tests {
         items.iter().map(|item| item.to_string()).collect()
     }
 
+    /// 文档里那条 matcher 的**参考实现**：用来和引擎逐格比对。
+    ///
+    /// 换成 casbin 之后，权限语义由 `MODEL_CONF` 声明；这个函数独立复述一遍同样的
+    /// 规则，任何一边改动（模型文件或版本升级）都会在这里露出来。
+    fn reference_allows(policies: &[Policy], role: &str, dom: &str, obj: &str, act: &str) -> bool {
+        ACTIONS.contains(&act)
+            && policies.iter().any(|policy| {
+                policy.role == role
+                    && (policy.dom == dom || policy.dom == SYSTEM_DOMAIN)
+                    && policy.obj == obj
+                    && (policy.act == "*" || policy.act == act)
+            })
+    }
+
+    /// 引擎与参考实现必须逐格一致（含「未知动作」「跨域」「通配」这些边界）。
+    #[tokio::test]
+    async fn casbin_engine_matches_documented_semantics() {
+        let space_a = "00000000-0000-0000-0000-0000000000aa";
+        let space_b = "00000000-0000-0000-0000-0000000000bb";
+        let policies = vec![
+            Policy {
+                role: "admin".into(),
+                dom: SYSTEM_DOMAIN.into(),
+                obj: "config".into(),
+                act: "*".into(),
+            },
+            Policy {
+                role: "viewer".into(),
+                dom: SYSTEM_DOMAIN.into(),
+                obj: "config".into(),
+                act: "read".into(),
+            },
+            Policy {
+                role: "scoped".into(),
+                dom: space_a.into(),
+                obj: "policy".into(),
+                act: "publish".into(),
+            },
+        ];
+        let authorizer = Authorizer::from_policies(&policies).await;
+
+        let roles = ["admin", "viewer", "scoped", "nobody"];
+        let doms = [SYSTEM_DOMAIN, space_a, space_b];
+        let objs = ["config", "policy", "other"];
+        // 最后一个是拼错的动作名：`*` 不能把它放行
+        let acts = ["read", "write", "delete", "publish", "wirte"];
+
+        for role in roles {
+            for dom in doms {
+                for obj in objs {
+                    for act in acts {
+                        assert_eq!(
+                            authorizer.allows(role, dom, obj, act),
+                            reference_allows(&policies, role, dom, obj, act),
+                            "({role}, {dom}, {obj}, {act}) 的结论与参考实现不一致"
+                        );
+                    }
+                }
+            }
+        }
+
+        // 多角色取并集同样是「任一允许即放行」
+        let union = ["viewer".to_string(), "scoped".to_string()];
+        assert!(authorizer.allows_any(&union, space_a, "policy", "publish"));
+        assert!(authorizer.allows_any(&union, space_a, "config", "read"));
+        assert!(!authorizer.allows_any(&union, space_a, "policy", "read"));
+    }
+
     #[test]
     fn permits_honors_both_wildcards() {
         assert!(permits(&keys(&["instance:read"]), "instance", "read"));
@@ -1037,23 +1261,23 @@ mod tests {
         assert!(!permits(&keys(&["garbage"]), "instance", "read"));
     }
 
-    #[test]
-    fn failed_matrix_reload_clears_previous_permissions() {
-        let authorizer = Authorizer {
-            rows: std::sync::RwLock::new(vec![Policy {
-                role: "admin".into(),
-                dom: SYSTEM_DOMAIN.into(),
-                obj: "settings".into(),
-                act: "write".into(),
-            }]),
-        };
+    /// 重载失败必须把旧矩阵清空：撤销之后不能让旧权限继续生效。
+    #[tokio::test]
+    async fn failed_matrix_reload_clears_previous_permissions() {
+        use sea_orm::DatabaseConnection;
 
+        let authorizer = Authorizer::from_policies(&[Policy {
+            role: "admin".into(),
+            dom: SYSTEM_DOMAIN.into(),
+            obj: "settings".into(),
+            act: "write".into(),
+        }])
+        .await;
         assert!(authorizer.allows("admin", SYSTEM_DOMAIN, "settings", "write"));
-        assert!(
-            authorizer
-                .replace(Err(Error::Db(DbErr::Custom("load failed".into()))))
-                .is_err()
-        );
+
+        // 未连接句柄（`Default` = Disconnected）：任何查询都报错，装载必然失败
+        let broken = PolicyAdapter::new(DatabaseConnection::default());
+        assert!(authorizer.reload(&broken).await.is_err());
         assert!(authorizer.is_empty());
         assert!(!authorizer.allows("admin", SYSTEM_DOMAIN, "settings", "write"));
     }
@@ -1165,22 +1389,21 @@ mod tests {
     async fn domain_scoping_works() {
         let space_a = "00000000-0000-0000-0000-0000000000aa";
         let space_b = "00000000-0000-0000-0000-0000000000bb";
-        let authorizer = Authorizer {
-            rows: std::sync::RwLock::new(vec![
-                Policy {
-                    role: "admin".into(),
-                    dom: SYSTEM_DOMAIN.into(),
-                    obj: "config".into(),
-                    act: "*".into(),
-                },
-                Policy {
-                    role: "scoped".into(),
-                    dom: space_a.into(),
-                    obj: "config".into(),
-                    act: "read".into(),
-                },
-            ]),
-        };
+        let authorizer = Authorizer::from_policies(&[
+            Policy {
+                role: "admin".into(),
+                dom: SYSTEM_DOMAIN.into(),
+                obj: "config".into(),
+                act: "*".into(),
+            },
+            Policy {
+                role: "scoped".into(),
+                dom: space_a.into(),
+                obj: "config".into(),
+                act: "read".into(),
+            },
+        ])
+        .await;
 
         // 全局策略：任何 dom 都生效
         assert!(authorizer.allows("admin", space_a, "config", "write"));

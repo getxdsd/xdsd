@@ -141,7 +141,7 @@ impl SecretKey {
 }
 
 /// hex 编码（小写）
-fn to_hex(bytes: &[u8]) -> String {
+pub(crate) fn to_hex(bytes: &[u8]) -> String {
     let mut out = String::with_capacity(bytes.len() * 2);
     for byte in bytes {
         out.push_str(&format!("{byte:02x}"));
@@ -149,8 +149,8 @@ fn to_hex(bytes: &[u8]) -> String {
     out
 }
 
-/// hex 解码
-fn decode_hex(s: &str) -> CryptoResult<Vec<u8>> {
+/// hex 解码（票据签名用同一套实现，别在别处再写一份）
+pub(crate) fn decode_hex(s: &str) -> CryptoResult<Vec<u8>> {
     let mut out = Vec::with_capacity(s.len() / 2);
     let bytes = s.as_bytes();
     for pair in bytes.as_chunks::<2>().0 {

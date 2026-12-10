@@ -2,11 +2,14 @@
 
 use argon2::password_hash::PasswordHash;
 use argon2::{Argon2, PasswordHasher, PasswordVerifier};
+use hmac::{Hmac, Mac};
 use sea_orm::{ConnectionTrait, DatabaseConnection, DbBackend, DbErr, Statement, TransactionTrait};
 use sha2::{Digest, Sha256};
 use std::fmt;
 
 use crate::audit;
+
+type HmacSha256 = Hmac<Sha256>;
 use xdsd_core::dto::SettingValue;
 
 /// 访问令牌默认有效期（小时）：不申请「保持登录」时用它，到期重登。
@@ -609,7 +612,11 @@ static WS_TICKET_KEY: std::sync::LazyLock<[u8; 32]> = std::sync::LazyLock::new(|
 /// 票据**不落库**：它就是会话 id 的一个限时签名，吊销会话后立即失效（握手时会重新查库）。
 pub fn issue_ws_ticket(session_id: &str) -> String {
     let expires_ms = now_ms() + WS_TICKET_TTL_SECS * 1_000;
-    let signature = ws_signature(session_id, expires_ms);
+    let signature = ticket_mac(&[
+        WS_MAC_DOMAIN,
+        expires_ms.to_string().as_bytes(),
+        session_id.as_bytes(),
+    ]);
     // 会话 id 一起带上：验票时不必再查「签名 → 会话」的映射表；签名覆盖前两段，
     // 改了会话 id 就验不过
     format!("{expires_ms}.{session_id}.{signature}")
@@ -631,8 +638,15 @@ pub fn verify_ws_ticket(ticket: &str) -> Option<String> {
     if expires_ms < now_ms() {
         return None;
     }
-    let expected = ws_signature(session_id, expires_ms);
-    constant_time_eq(signature.as_bytes(), expected.as_bytes()).then(|| session_id.to_string())
+    ticket_mac_ok(
+        &[
+            WS_MAC_DOMAIN,
+            expires_ms.to_string().as_bytes(),
+            session_id.as_bytes(),
+        ],
+        signature,
+    )
+    .then(|| session_id.to_string())
 }
 
 /// 登录票据的有效期（秒）。
@@ -674,8 +688,14 @@ impl TicketPurpose {
 /// 可以接受的（用户重新输一次口令即可）。签名覆盖前三段，改任何一段都验不过。
 pub fn issue_login_ticket(user_id: &str, purpose: TicketPurpose) -> String {
     let expires_ms = now_ms() + LOGIN_TICKET_TTL_SECS * 1_000;
-    let signature = login_signature(user_id, purpose, expires_ms);
-    format!("{expires_ms}.{}.{user_id}.{signature}", purpose.as_str())
+    let expires_text = expires_ms.to_string();
+    let signature = ticket_mac(&[
+        LOGIN_MAC_DOMAIN,
+        expires_text.as_bytes(),
+        purpose.as_str().as_bytes(),
+        user_id.as_bytes(),
+    ]);
+    format!("{expires_text}.{}.{user_id}.{signature}", purpose.as_str())
 }
 
 /// 校验登录票据，通过时返回账号 id。用途不符、过期、伪造都是 `None`。
@@ -695,22 +715,44 @@ pub fn verify_login_ticket(ticket: &str, purpose: TicketPurpose) -> Option<Strin
     if expires_ms < now_ms() {
         return None;
     }
-    let expected = login_signature(user_id, purpose, expires_ms);
-    constant_time_eq(signature.as_bytes(), expected.as_bytes()).then(|| user_id.to_string())
+    ticket_mac_ok(
+        &[
+            LOGIN_MAC_DOMAIN,
+            expires.to_string().as_bytes(),
+            purpose.as_str().as_bytes(),
+            user_id.as_bytes(),
+        ],
+        signature,
+    )
+    .then(|| user_id.to_string())
 }
 
-fn login_signature(user_id: &str, purpose: TicketPurpose, expires_ms: i64) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(*WS_TICKET_KEY);
-    hasher.update(b"login");
-    hasher.update(user_id.as_bytes());
-    hasher.update(purpose.as_str().as_bytes());
-    hasher.update(expires_ms.to_be_bytes());
-    let digest = hasher.finalize();
-    digest[..16]
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
+/// 票据的 MAC 域：把「这是什么票」也签进去，登录票与 WS 票不能互换。
+const LOGIN_MAC_DOMAIN: &[u8] = b"login";
+const WS_MAC_DOMAIN: &[u8] = b"ws";
+
+/// 对票据各段做 HMAC-SHA256，返回 64 位小写 hex。
+///
+/// 用 HMAC 而不是「key ‖ message 再哈希」：后者是 prefix-MAC，不是标准构造，
+/// 密码学上也不该由应用自己拼。
+fn ticket_mac(parts: &[&[u8]]) -> String {
+    let mut mac = HmacSha256::new_from_slice(&WS_TICKET_KEY[..]).expect("HMAC 接受任意长度密钥");
+    for part in parts {
+        mac.update(part);
+    }
+    crate::crypto::to_hex(&mac.finalize().into_bytes())
+}
+
+/// 校验票据 MAC。比较由 `hmac` 内部完成（constant-time），不再手写逐字节比较。
+fn ticket_mac_ok(parts: &[&[u8]], offered: &str) -> bool {
+    let Ok(offered) = crate::crypto::decode_hex(offered) else {
+        return false;
+    };
+    let mut mac = HmacSha256::new_from_slice(&WS_TICKET_KEY[..]).expect("HMAC 接受任意长度密钥");
+    for part in parts {
+        mac.update(part);
+    }
+    mac.verify_slice(&offered).is_ok()
 }
 
 /// 账号是否可用（存在且未禁用）。
@@ -724,29 +766,6 @@ pub async fn is_active(db: &DatabaseConnection, user_id: &str) -> Result<bool, E
         [user_id.into()],
     );
     Ok(db.query_one_raw(stmt).await?.is_some())
-}
-
-fn ws_signature(session_id: &str, expires_ms: i64) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(*WS_TICKET_KEY);
-    hasher.update(session_id.as_bytes());
-    hasher.update(expires_ms.to_be_bytes());
-    let digest = hasher.finalize();
-    // 128 位足够：伪造一张票要在 40 秒窗口里猜对 2^128 次
-    digest[..16]
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
-}
-
-fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
-    if left.len() != right.len() {
-        return false;
-    }
-    left.iter()
-        .zip(right)
-        .fold(0_u8, |diff, (a, b)| diff | (a ^ b))
-        == 0
 }
 
 fn now_ms() -> i64 {
@@ -1162,25 +1181,22 @@ fn split_cidrs(raw: &str) -> Vec<String> {
 /// 校验并归一化网段列表。空列表 = 不限来源。
 ///
 /// 只接受 `a.b.c.d/nn`、`::1/nn` 或裸 IP（裸 IP 按单主机处理）。
+/// 前缀与包含关系交给 `ipnet`：地址族是否可比、前缀越界、主机位清零
+/// 这些边界都由库定义，不由我们每次重新推一遍。
 pub fn normalize_cidrs(raw: &[String]) -> Result<Vec<String>, Invalid> {
     raw.iter()
         .map(|item| {
             let item = item.trim();
-            let (addr, len) = match item.split_once('/') {
-                Some((addr, len)) => {
-                    let len: u8 = len.trim().parse().map_err(|_| Invalid::Cidr)?;
-                    (addr, Some(len))
-                }
-                None => (item, None),
+            // 裸 IP 补成全长度前缀：`ipnet` 只认带 `/` 的形式
+            let candidate = if item.contains('/') {
+                item.to_string()
+            } else {
+                let ip: std::net::IpAddr = item.parse().map_err(|_| Invalid::Cidr)?;
+                format!("{ip}/{}", if ip.is_ipv4() { 32 } else { 128 })
             };
-            let ip: std::net::IpAddr = addr.trim().parse().map_err(|_| Invalid::Cidr)?;
-            let max = if ip.is_ipv4() { 32 } else { 128 };
-            let len = len.unwrap_or(max);
-            if len > max {
-                return Err(Invalid::Cidr);
-            }
+            let net: ipnet::IpNet = candidate.parse().map_err(|_| Invalid::Cidr)?;
             // 统一写成网络号：`10.0.0.5/8` 与 `10.0.0.0/8` 是同一个网段
-            Ok(format!("{}/{}", network_of(ip, len), len))
+            Ok(net.trunc().to_string())
         })
         .collect()
 }
@@ -1188,57 +1204,16 @@ pub fn normalize_cidrs(raw: &[String]) -> Result<Vec<String>, Invalid> {
 /// 来源 IP 是否落在任一网段内。空列表 = 不限。
 ///
 /// 只对**直连**有意义：ctl 前面的反代会把对端地址变成反代自己（见 `AGENTS.md`）。
+/// 地址族不同一律不匹配（`::1` 不代表 `127.0.0.1`），这是 `IpNet::contains` 的语义。
 pub fn ip_allowed(ip: std::net::IpAddr, cidrs: &[String]) -> bool {
     if cidrs.is_empty() {
         return true;
     }
     cidrs.iter().any(|item| {
-        let Ok(normalized) = normalize_cidrs(std::slice::from_ref(item)) else {
-            return false;
-        };
-        let Some((addr, len)) = normalized[0].split_once('/') else {
-            return false;
-        };
-        let Ok(net) = addr.parse::<std::net::IpAddr>() else {
-            return false;
-        };
-        let Ok(len) = len.parse::<u8>() else {
-            return false;
-        };
-        same_network(ip, net, len)
+        item.trim()
+            .parse::<ipnet::IpNet>()
+            .is_ok_and(|net| net.contains(&ip))
     })
-}
-
-fn network_of(ip: std::net::IpAddr, len: u8) -> std::net::IpAddr {
-    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
-    match ip {
-        IpAddr::V4(addr) => {
-            let mask = if len == 0 {
-                0
-            } else {
-                u32::MAX << (32 - u32::from(len))
-            };
-            IpAddr::V4(Ipv4Addr::from(u32::from(addr) & mask))
-        }
-        IpAddr::V6(addr) => {
-            let mask = if len == 0 {
-                0
-            } else {
-                u128::MAX << (128 - u32::from(len))
-            };
-            IpAddr::V6(Ipv6Addr::from(u128::from(addr) & mask))
-        }
-    }
-}
-
-fn same_network(ip: std::net::IpAddr, net: std::net::IpAddr, len: u8) -> bool {
-    // 地址族不同永远不匹配（`::1` 不代表 `127.0.0.1`）
-    let same_family = matches!(
-        (ip, net),
-        (std::net::IpAddr::V4(_), std::net::IpAddr::V4(_))
-            | (std::net::IpAddr::V6(_), std::net::IpAddr::V6(_))
-    );
-    same_family && network_of(ip, len) == net
 }
 
 /// PG 的 `cidr[]` 字面量：`{a,b}` / `{}`。
