@@ -15,7 +15,7 @@ publish = false
 [dependencies]
 migration = { path = "../migration" }
 sea-orm = { workspace = true }
-argon2 = "0.5"
+argon2 = "0.6"
 async-trait = "0.1"
 casbin = { version = "2", default-features = false, features = ["runtime-tokio", "incremental"] }
 base64 = "0.22"
