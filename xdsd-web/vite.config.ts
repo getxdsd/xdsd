@@ -54,14 +54,14 @@ export default defineConfig({
         chunkFileNames: "assets/[hash].js",
         entryFileNames: "assets/[hash].js",
         assetFileNames: "assets/[hash].[ext]",
-        // 框架、路由、组件库各自成块：内嵌后总字节不变，但能并行解析，
-        // 且改业务代码时浏览器不必重下这几百 KB
+        // 只固定框架层的分块：改业务代码时浏览器不必重下这几百 KB。
+        // 组件库**不要**强行打进一个 chunk——那样登录页会连表格、日期选择器一起下载，
+        // 交给打包器按「谁真正用到」拆开即可
         manualChunks(id: string) {
           if (!id.includes("node_modules")) return undefined;
           // 目录边界要带尾部斜杠：`react-router` 不该被并进 react 块
           if (/node_modules\/(react|react-dom|scheduler)\//.test(id)) return "react";
           if (id.includes("/node_modules/react-router")) return "router";
-          if (id.includes("/node_modules/@arco-design/")) return "arco";
           return undefined;
         },
       },

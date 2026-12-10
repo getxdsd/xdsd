@@ -11,7 +11,10 @@ export type Language = (typeof LANGUAGES)[number];
 
 export type { MessageKey };
 
-/** 语言 → 文案表。加语言时这里必须同步，否则 `Record<Language, ...>` 编译不过 */
+/**
+ * 语言 → 文案表。加语言时这里必须同步，否则 `Record<Language, ...>` 编译不过。
+ * 键集合以英文表为准（`MessageKey = keyof typeof enUS`），中文表漏翻一条就编译不过。
+ */
 const MESSAGES: Record<Language, Record<MessageKey, string>> = {
   "en-US": enUS,
   "zh-CN": zhCN,

@@ -1046,14 +1046,12 @@ const zhCN: Record<MessageKey, string> = {
   "login.email.required": "请输入邮箱",
   "login.password": "口令",
   "login.password.required": "请输入口令",
-  // 天数必须与 `login.tsx` 的 KEEP_SIGNED_DAYS 一致
   "login.remember": "保持登录 {days} 天",
   "login.submit": "登录",
   "login.expired": "会话已过期，请重新登录",
   "login.error.credentials": "邮箱或口令不正确",
   "login.error.locked": "登录失败次数过多，请稍后再试",
   "login.error.network": "无法连接管理面，请检查网络后重试",
-  "login.error.keepSignedDays": "登录请求参数异常，请刷新页面重试",
   "login.error.invalid": "登录请求有误，请刷新页面后重试",
   "login.error.server": "服务繁忙，请稍后重试",
 
@@ -1285,6 +1283,11 @@ const zhCN: Record<MessageKey, string> = {
   "notFound.title": "这个地址没有对应页面",
   "notFound.hint": "检查一下地址，或者回概览重新进。",
   "notFound.back": "回到概览",
+
+  "errorBoundary.title": "这个页面出错了",
+  "errorBoundary.hint":
+    "问题出在界面自身，与你的数据无关。刷新通常就能恢复，错误类型已经记下来了。",
+  "errorBoundary.reload": "刷新页面",
 };
 
 export default zhCN;

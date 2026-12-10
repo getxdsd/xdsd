@@ -181,11 +181,11 @@ pub async fn totp_login(
         }
     };
 
-    let keep_days = clamp_keep_days(body.keep_signed_days);
+    let keep_hours = clamp_keep_hours(body.keep_signed_hours);
     match issue_session(
         &ctx,
         &user,
-        keep_days,
+        keep_hours,
         &client,
         body.user_agent.as_deref().or(client.user_agent.as_deref()),
         auth::ClientSource::Browser,
@@ -661,8 +661,8 @@ fn source_label(source: Option<std::net::IpAddr>) -> String {
     source.map_or_else(|| "unknown".to_string(), |ip| ip.to_string())
 }
 
-fn clamp_keep_days(keep_days: Option<u64>) -> u64 {
-    keep_days.unwrap_or(0).min(auth::KEEP_SIGNED_DAYS)
+fn clamp_keep_hours(keep_hours: Option<u64>) -> u64 {
+    keep_hours.unwrap_or(0).min(auth::KEEP_SIGNED_HOURS)
 }
 
 /// 一次登录的「现场」：直连对端地址 + 浏览器 UA，原样记到会话行上。
@@ -716,14 +716,14 @@ struct Issued {
 async fn issue_session(
     ctx: &Ctx,
     user: &auth::User,
-    keep_days: u64,
+    keep_hours: u64,
     client: &ClientInfo,
     user_agent: Option<&str>,
     source: auth::ClientSource,
 ) -> Result<Issued, Box<Response>> {
     // 这次登录的「现场」（时间、IP、UA）就记在下面这条会话行上：一次登录一行，
     // 「上一次登录」= 这个账号除当前这一行之外最近的一行，不需要在 users 上再存副本。
-    let ttl = auth::session_ttl(keep_days);
+    let ttl = auth::session_ttl(keep_hours);
     let (token, expires_at) = match auth::issue_token_as(
         ctx.db(),
         &user.id,

@@ -27,7 +27,7 @@ import {
   type TableColumnProps,
 } from "@arco-design/web-react";
 import { IconMore, IconPlus, IconRefresh, IconSearch } from "@arco-design/web-react/icon";
-import { type ReactNode, useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 
 import type {
   CreateUserRequest,
@@ -39,11 +39,14 @@ import type {
   UserRolesResponse,
 } from "#/bindings";
 import PageShell from "@/components/PageShell";
+import Pill from "@/components/Pill";
 import { type MessageKey, useI18n } from "@/i18n";
 import { canSystem } from "@/iam";
+import { formatStamp } from "@/infra/datetime";
 import { API_PREFIX } from "@/infra/env";
 import { deleteJson, errorMessage, getJson, postJson, putJson } from "@/infra/http";
 import { refreshPermissions } from "@/infra/session";
+import { onFrame } from "@/infra/ws";
 import { useRuntimeStore } from "@/stores/runtime";
 
 /** 与后端 `auth::MIN_PASSWORD_LEN` 对齐；只做提前提示，最终仍以服务端校验为准 */
@@ -63,27 +66,6 @@ const ROLE_LABEL: Record<string, MessageKey> = {
 
 /** 新建账号表单：`nickname` 空串在提交时折成 `null` */
 type CreateFormValues = { email: string; password: string; nickname?: string };
-
-/** RFC3339 → 本地时间，精确到分钟 */
-function formatStamp(value: string): string {
-  const time = new Date(value);
-  if (Number.isNaN(time.getTime())) return value;
-  return time.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
-}
-
-/** 20px 状态标签：与空间概览同款（圆点承担语义色，文字保持中性） */
-function Pill({ tone, children }: { tone: "ok" | "warn" | "idle"; children: ReactNode }) {
-  const toneClass = { ok: "bg-ok-soft", warn: "bg-warn-soft", idle: "bg-idle-soft" }[tone];
-  const dotClass = { ok: "bg-ok", warn: "bg-warn", idle: "bg-idle" }[tone];
-  return (
-    <span
-      className={`inline-flex h-5 items-center gap-1 whitespace-nowrap rounded-tag px-1.5 text-micro font-medium text-ink-1 ${toneClass}`}
-    >
-      <span className={`size-1.5 shrink-0 rounded-full ${dotClass}`} aria-hidden />
-      {children}
-    </span>
-  );
-}
 
 export default function UsersPage() {
   const { t } = useI18n();
@@ -126,6 +108,23 @@ export default function UsersPage() {
   useEffect(() => {
     void load();
   }, [load]);
+
+  // 在线是派生事实：服务端在上下线时推一条 `presence`，这里只改那一行。
+  // 整表重拉既慢又会闪（其它列没必要跟着变）。
+  useEffect(
+    () =>
+      onFrame((frame) => {
+        if (frame.type !== "presence") return;
+        const data = frame.data as { userId?: unknown; online?: unknown } | null;
+        const userId = data?.userId;
+        const online = data?.online;
+        if (typeof userId !== "string" || typeof online !== "boolean") return;
+        setUsers(
+          (prev) => prev?.map((item) => (item.id === userId ? { ...item, online } : item)) ?? prev,
+        );
+      }),
+    [],
+  );
 
   const openCreate = () => {
     createForm.resetFields();

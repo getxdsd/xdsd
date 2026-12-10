@@ -6,7 +6,6 @@
  */
 
 import type { Permissions } from "#/bindings";
-import { useRuntimeStore } from "@/stores/runtime";
 
 /** `"config:write"` 这类扁平串，动作支持 `*` 通配（内置 admin 就是全通配） */
 function allows(perms: string[] | undefined, obj: string, act: string): boolean {
@@ -94,10 +93,4 @@ export function canSeePage(
   // 没有页面级权限对象的页面（概览）：进得来就能看，里面各区块自己再判
   if (obj === null) return hasNamespaceAccess(permissions, namespaceId);
   return can(permissions, namespaceId, obj, "read");
-}
-
-/** 组件里用的版本：直接读 store */
-export function useCan(namespaceId: string, obj: string, act: string): boolean {
-  const permissions = useRuntimeStore((state) => state.permissions);
-  return can(permissions, namespaceId, obj, act);
 }

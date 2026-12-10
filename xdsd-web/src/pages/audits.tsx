@@ -32,6 +32,7 @@ import type { AuditListResponse, AuditView } from "#/bindings";
 import PageShell from "@/components/PageShell";
 import { useI18n } from "@/i18n";
 import { canSystem } from "@/iam";
+import { formatStamp } from "@/infra/datetime";
 import { API_PREFIX } from "@/infra/env";
 import { errorMessage, getBlob, getJson } from "@/infra/http";
 import { useRuntimeStore } from "@/stores/runtime";
@@ -80,14 +81,6 @@ for (const [prefix, category] of Object.entries(CATEGORY_BY_PREFIX)) {
   const prefixes = PREFIXES_BY_CATEGORY[category] ?? [];
   prefixes.push(prefix);
   PREFIXES_BY_CATEGORY[category] = prefixes;
-}
-
-// 类别判定已挪到服务端（`actionPrefix` 参数）：前端不再对「已加载的那一页」筛一遍
-
-function formatStamp(value: string): string {
-  const time = new Date(value);
-  if (Number.isNaN(time.getTime())) return value;
-  return time.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
 }
 
 /** 表格里的紧凑时间：`11-30 21:28`。完整时间（含年份）走 title。 */

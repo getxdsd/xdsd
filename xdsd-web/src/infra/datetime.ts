@@ -94,3 +94,28 @@ export function formatMicros(value: number): string {
     minute: "2-digit",
   });
 }
+
+/**
+ * RFC3339 → 本地时间，精确到分钟。
+ *
+ * 两个重载是为了「本来就非空」的调用点不必再判一次 `null`：传字符串拿字符串，
+ * 传可空值拿可空值。认不出来的值原样返回（后端给什么就显示什么，不编造）。
+ */
+export function formatStamp(value: string): string;
+export function formatStamp(value: string | null | undefined): string | null;
+export function formatStamp(value: string | null | undefined): string | null {
+  if (!value) return null;
+  const time = new Date(value);
+  if (Number.isNaN(time.getTime())) return value;
+  return time.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+}
+
+/** 秒数 → 紧凑时长（`9s` / `5m` / `2h10m`）：只用于粗粒度展示 */
+export function formatUptime(secs: number): string {
+  if (secs < 60) return `${secs}s`;
+  const minutes = Math.floor(secs / 60);
+  if (minutes < 60) return `${minutes}m`;
+  const hours = Math.floor(minutes / 60);
+  // 整点不再拖一个 `0m`：30 天的窗口显示 `720h` 比 `720h0m` 好读
+  return minutes % 60 === 0 ? `${hours}h` : `${hours}h${minutes % 60}m`;
+}

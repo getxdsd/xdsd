@@ -242,9 +242,7 @@ export default function NamespaceSwitcher({
                     <NamespaceIcon icon={item.icon} />
                     <span className="namespace-switcher__option-name">{item.name}</span>
                     {item.isDefault ? (
-                      <span className="namespace-switcher__default">
-                        {t("namespaces.default")}
-                      </span>
+                      <span className="namespace-switcher__default">{t("namespaces.default")}</span>
                     ) : null}
                   </div>
                 );

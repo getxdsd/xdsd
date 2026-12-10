@@ -22,14 +22,15 @@ import {
 } from "@arco-design/web-react";
 import type { RefInputType } from "@arco-design/web-react/es/Input";
 import { IconExclamationCircle, IconPlus, IconRefresh } from "@arco-design/web-react/icon";
-import { type ReactNode, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import { useNavigate } from "react-router";
 
 import type { CreateNamespaceRequest, NamespaceView } from "#/bindings";
 import DeleteNamespaceDialog from "@/components/DeleteNamespaceDialog";
+import EditNamespaceDialog from "@/components/EditNamespaceDialog";
 import NoneValue from "@/components/NoneValue";
 import PageShell from "@/components/PageShell";
-import EditNamespaceDialog from "@/components/EditNamespaceDialog";
+import Pill, { type Tone } from "@/components/Pill";
 import { refreshNamespaces, useNamespaces } from "@/hooks/useNamespaces";
 import { useI18n } from "@/i18n";
 import { can, canSystem } from "@/iam";
@@ -43,18 +44,6 @@ const NAME_PATTERN = /^[a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?$/;
 /** 选择器每一项必须是 `key=value` */
 const SELECTOR_PART = /^[^=,\s]+=[^=,\s]+$/;
 
-type Tone = "brand" | "ok" | "warn" | "danger" | "idle";
-
-const TONE_CLASS: Record<Tone, string> = {
-  // 唯一允许彩色文字的标签：`默认空间` 自解释，且 brand-ink 在 brand-soft 上有 5.7:1
-  brand: "bg-brand-soft text-brand-ink",
-  ok: "bg-ok-soft text-ink-1",
-  // 其余一律中性文字：彩色文字压在 10% 同色底上只有约 4.0:1，11px 不过 AA
-  warn: "bg-warn-soft text-ink-1",
-  danger: "bg-danger-soft text-ink-1",
-  idle: "bg-idle-soft text-ink-1",
-};
-
 /** 语义色只由圆点承担：圆点是图形，3:1 即可（亮 4.0 / 暗 6.5） */
 const TONE_DOT: Record<Tone, string> = {
   brand: "bg-brand",
@@ -64,24 +53,6 @@ const TONE_DOT: Record<Tone, string> = {
   idle: "bg-idle",
 };
 
-/** 20px 属性标签：字号 11、4px 圆角、左右 6px 内边距 */
-function Pill({ tone, dot = true, children }: { tone: Tone; dot?: boolean; children: ReactNode }) {
-  return (
-    <span
-      className={`inline-flex h-5 items-center gap-1 whitespace-nowrap rounded-tag px-1.5 text-micro font-medium ${TONE_CLASS[tone]}`}
-    >
-      {dot ? (
-        <span className={`size-1.5 shrink-0 rounded-full ${TONE_DOT[tone]}`} aria-hidden />
-      ) : null}
-      {children}
-    </span>
-  );
-}
-
-/**
- * 表格里的状态：**行内形态**（6px 点 + 12px `text-ink-2`，无底色），
- * 与 chip 是两种不同形态，密度优先时用这个。
- */
 /**
  * 状态值 → 语义色。**必须穷举**：给 `else → idle` 兜底会把「正在跑」的空间
  * 显示成灰点，与草稿态无法区分（灰点的含义是「不重要 / 无状态」）。
@@ -100,6 +71,10 @@ const STATUS_TONE: Record<string, Tone> = {
   draft: "idle",
 };
 
+/**
+ * 表格里的状态：**行内形态**（6px 点 + 12px `text-ink-2`，无底色），
+ * 与 chip 是两种不同形态，密度优先时用这个。
+ */
 function StatusCell({ status }: { status: string | null | undefined }) {
   // 「没有值」与「值是 unknown」视觉都是 `—`，但读屏要能区分，交给 NoneValue
   if (!status) return <NoneValue />;

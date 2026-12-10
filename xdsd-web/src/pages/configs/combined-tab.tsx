@@ -43,16 +43,11 @@ import type {
 import { CodeBlock } from "@/components/CodeEditor";
 import { useI18n } from "@/i18n";
 import { can } from "@/iam";
+import { formatStamp } from "@/infra/datetime";
 import { API_PREFIX } from "@/infra/env";
 import { deleteJson, errorMessage, getJson, HttpError, postJson, putJson } from "@/infra/http";
 import { generateTypes, type TypeLang } from "@/infra/schema-types";
 import { useRuntimeStore } from "@/stores/runtime";
-
-function formatStamp(value: string): string {
-  const time = new Date(value);
-  if (Number.isNaN(time.getTime())) return value;
-  return time.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
-}
 
 export default function CombinedTab({ nsId, focusId }: { nsId: string; focusId: string | null }) {
   const { t } = useI18n();
@@ -85,6 +80,8 @@ export default function CombinedTab({ nsId, focusId }: { nsId: string; focusId: 
     [resolved],
   );
   const [resolveLoading, setResolveLoading] = useState(false);
+  /** 连点两次「展开」时只认最后一次响应 */
+  const resolveRequestId = useRef(0);
 
   const load = useCallback(async () => {
     setError(null);
@@ -192,16 +189,17 @@ export default function CombinedTab({ nsId, focusId }: { nsId: string; focusId: 
   };
 
   const resolve = async (combined: CombinedView) => {
+    const requestId = ++resolveRequestId.current;
     setResolveLoading(true);
     try {
       const payload = await getJson<ResolvedCombinedResponse>(
         `${API_PREFIX}/namespaces/${nsId}/combined/${combined.id}/resolved`,
       );
-      setResolved({ ...payload, key: combined.key });
+      if (requestId === resolveRequestId.current) setResolved({ ...payload, key: combined.key });
     } catch (err) {
-      Message.error(errorMessage(err));
+      if (requestId === resolveRequestId.current) Message.error(errorMessage(err));
     } finally {
-      setResolveLoading(false);
+      if (requestId === resolveRequestId.current) setResolveLoading(false);
     }
   };
 

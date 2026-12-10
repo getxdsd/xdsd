@@ -13,6 +13,7 @@
 
 import enUS from "@arco-design/web-react/es/locale/en-US";
 import zhCN from "@arco-design/web-react/es/locale/zh-CN";
+import { useCallback } from "react";
 
 import type { SessionResponse } from "#/bindings";
 import { API_PREFIX, PREFS_KEY } from "@/infra/env";
@@ -33,10 +34,10 @@ export const ARCO_LOCALE: Record<Language, typeof zhCN> = {
 export function useI18n() {
   const language = useRuntimeStore((state) => state.language);
   const setLanguage = useRuntimeStore((state) => state.setLanguage);
-  return {
-    language,
-    setLanguage,
-    t: (key: MessageKey, vars?: Record<string, string | number>) => {
+  // 只随语言变：`t` 是很多 `useMemo` / `useEffect` 的依赖，每次渲染换新身份
+  // 会让它们全部失效（BasicLayout 的导航 effect 会每帧重跑）
+  const t = useCallback(
+    (key: MessageKey, vars?: Record<string, string | number>) => {
       const text = translate(language, key, vars);
       // 「传了变量却没人替换」的兜底：入参反查在 translate 里，这里查残留的占位符
       if (import.meta.env.DEV && /\{\w+\}/.test(text)) {
@@ -44,7 +45,9 @@ export function useI18n() {
       }
       return text;
     },
-  };
+    [language],
+  );
+  return { language, setLanguage, t };
 }
 
 /**

@@ -796,7 +796,7 @@ mod tests {
                         Some(serde_json::json!({
                             "ticket": ticket,
                             "code": code,
-                            "keepSignedDays": keep,
+                            "keepSignedHours": keep,
                         })),
                     ))
                     .await
@@ -819,13 +819,13 @@ mod tests {
         let response = totp_login(
             ticket.clone(),
             next.clone(),
-            Some(xdsd_store::auth::KEEP_SIGNED_DAYS),
+            Some(xdsd_store::auth::KEEP_SIGNED_HOURS),
         )
         .await;
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(
             cookie_max_age(&response),
-            xdsd_store::auth::KEEP_SIGNED_DAYS * 86_400,
+            xdsd_store::auth::KEEP_SIGNED_HOURS * 3_600,
             "「保持登录」在验码通过后必须生效"
         );
         assert_eq!(body_json(response).await["stage"], "done");

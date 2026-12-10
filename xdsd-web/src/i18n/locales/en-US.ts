@@ -1120,7 +1120,6 @@ const enUS = {
   "login.error.credentials": "Email or password is incorrect",
   "login.error.locked": "Too many failed sign-ins — try again shortly.",
   "login.error.network": "Cannot reach the admin API — check your connection and retry",
-  "login.error.keepSignedDays": "Sign-in request was rejected. Please refresh and try again.",
   "login.error.invalid": "Sign-in request failed. Please refresh and try again.",
   "login.error.server": "Service unavailable. Please try again later.",
 
@@ -1360,6 +1359,11 @@ const enUS = {
   "notFound.title": "No page at this address",
   "notFound.hint": "Check the address, or go back to the overview.",
   "notFound.back": "Back to overview",
+
+  "errorBoundary.title": "This page crashed",
+  "errorBoundary.hint":
+    "The problem is in the interface itself, not in your data. Reloading usually clears it; the error type has been recorded.",
+  "errorBoundary.reload": "Reload the page",
 };
 
 export default enUS;

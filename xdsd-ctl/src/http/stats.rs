@@ -174,7 +174,7 @@ fn build(metrics: &Metrics, namespace: Option<&str>, db: &xdsd_store::Db) -> Res
                 op: key.op,
                 namespace_id: key.namespace,
                 count: stat.count,
-                last_seen_secs: stat.last_seen_secs,
+                last_seen_secs: stat.last_seen.elapsed().as_secs(),
             })
             .collect(),
         quality: metrics

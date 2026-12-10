@@ -79,7 +79,7 @@ pub async fn list(State(ctx): State<Ctx>, Path(ns): Path<String>) -> Response {
                     .map(|stat| InstancePushView {
                         version: stat.version,
                         acked: stat.acked,
-                        at_secs: stat.at_secs,
+                        at_secs: stat.at.elapsed().as_secs(),
                     });
             let record = lifecycle.get(&item.instance_key);
             instances.push(InstanceSummary {

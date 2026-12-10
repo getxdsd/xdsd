@@ -17,17 +17,10 @@ import { useNavigate } from "react-router";
 
 import type { SessionItemView, SessionListView } from "#/bindings";
 import { useI18n } from "@/i18n";
+import { formatStamp } from "@/infra/datetime";
 import { API_PREFIX } from "@/infra/env";
 import { deleteJson, errorMessage, getJson, postJson } from "@/infra/http";
 import { refreshSession } from "@/infra/session";
-
-/** 时间戳按浏览器时区渲染；解析不出来就原样显示，别显示成 NaN */
-function formatStamp(value: string | null): string | null {
-  if (!value) return null;
-  const time = new Date(value);
-  if (Number.isNaN(time.getTime())) return value;
-  return time.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
-}
 
 /** 从 UA 里认出浏览器与系统；认不出返回 `null`，由调用方决定怎么退化 */
 function deviceLabel(userAgent: string | null): { browser: string; system: string } | null {

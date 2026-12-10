@@ -56,13 +56,18 @@ export default function ProfilePage() {
     setSavingAvatar(true);
     try {
       const image = await squareAvatar(file);
-      const view = await putBinary<AvatarView>(
-        `${API_PREFIX}/auth/avatar`,
-        image.blob,
-        image.mimeType,
-      );
-      setAvatar(view);
-      Message.success(t("profile.avatar.done"));
+      try {
+        const view = await putBinary<AvatarView>(
+          `${API_PREFIX}/auth/avatar`,
+          image.blob,
+          image.mimeType,
+        );
+        setAvatar(view);
+        Message.success(t("profile.avatar.done"));
+      } finally {
+        // 这里只上传，不预览：对象地址不用就得立刻收掉，否则每换一张泄漏一张
+        URL.revokeObjectURL(image.previewUrl);
+      }
     } catch (err) {
       // 类型不认、图损坏、原图过大：对用户来说都是「换一张」
       if (err instanceof HttpError && err.code === "payload_too_large") {

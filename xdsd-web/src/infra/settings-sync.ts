@@ -12,8 +12,8 @@
  * 订阅 [`onSettingsChanged`] 即可，自己不必认识 ws 协议。
  */
 
-import { loadPublicSettings } from "./public-settings";
-import { onFrame } from "./ws";
+import { loadPublicSettings } from "@/infra/public-settings";
+import { onFrame } from "@/infra/ws";
 
 type Listener = () => void;
 

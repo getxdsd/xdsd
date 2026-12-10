@@ -17,7 +17,7 @@ import { useNavigate } from "react-router";
 
 import type { NamespaceListResponse, UserListResponse } from "#/bindings";
 import { useI18n } from "@/i18n";
-import { canSystem } from "@/iam";
+import { canSeePage, canSystem } from "@/iam";
 import { API_PREFIX } from "@/infra/env";
 import { getJson } from "@/infra/http";
 import { useRuntimeStore } from "@/stores/runtime";
@@ -34,7 +34,12 @@ interface Item {
   go: () => void;
 }
 
-/** 固定页面：与左侧菜单同一套路径 */
+/**
+ * 固定页面：与左侧菜单同一套路径。
+ *
+ * `requires` 是进入该页所需的对象/动作：列出来就必须能进去，
+ * 点进去拿 404 比「这里没有它」更让人困惑。
+ */
 const STATIC_PAGES: {
   key: string;
   path: string;
@@ -45,12 +50,23 @@ const STATIC_PAGES: {
     | "nav.audits"
     | "nav.settings"
     | "profile.title";
+  requires?: { obj: string; act: string };
 }[] = [
   { key: "page.home", path: "/", labelKey: "nav.overview" },
   { key: "page.namespaces", path: "/namespaces", labelKey: "nav.namespaces" },
-  { key: "page.users", path: "/users", labelKey: "nav.users" },
+  {
+    key: "page.users",
+    path: "/users",
+    labelKey: "nav.users",
+    requires: { obj: "user", act: "read" },
+  },
   { key: "page.audits", path: "/audits", labelKey: "nav.audits" },
-  { key: "page.settings", path: "/settings", labelKey: "nav.settings" },
+  {
+    key: "page.settings",
+    path: "/settings",
+    labelKey: "nav.settings",
+    requires: { obj: "settings", act: "read" },
+  },
   { key: "page.profile", path: "/profile", labelKey: "profile.title" },
 ];
 
@@ -118,6 +134,7 @@ export default function CommandPalette() {
     };
 
     for (const page of STATIC_PAGES) {
+      if (page.requires && !canSystem(permissions, page.requires.obj, page.requires.act)) continue;
       const label = t(page.labelKey);
       list.push({
         key: page.key,
@@ -129,6 +146,8 @@ export default function CommandPalette() {
     }
 
     for (const space of spaces ?? []) {
+      // 看不见的空间不进面板：它的分组页点进去也是 404
+      if (!canSeePage(permissions, space.id, "overview")) continue;
       // 每个空间只给一条「进空间」：分组页面进去之后从左侧菜单走，
       // 全列出来会让面板在 N 个空间时膨胀成 N×5 条
       list.push({
@@ -152,7 +171,7 @@ export default function CommandPalette() {
       });
     }
     return list;
-  }, [close, navigate, spaces, t, users]);
+  }, [close, navigate, permissions, spaces, t, users]);
 
   const matched = useMemo(() => {
     const needle = query.trim().toLowerCase();

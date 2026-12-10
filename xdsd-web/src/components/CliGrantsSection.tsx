@@ -31,16 +31,10 @@ import type {
 } from "#/bindings";
 import { useI18n } from "@/i18n";
 import { canSystem } from "@/iam";
+import { formatStamp } from "@/infra/datetime";
 import { API_PREFIX } from "@/infra/env";
 import { deleteJson, errorMessage, getJson, postJson } from "@/infra/http";
 import { useRuntimeStore } from "@/stores/runtime";
-
-function formatStamp(value: string | null): string | null {
-  if (!value) return null;
-  const time = new Date(value);
-  if (Number.isNaN(time.getTime())) return value;
-  return time.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
-}
 
 export default function CliGrantsSection() {
   const { t } = useI18n();

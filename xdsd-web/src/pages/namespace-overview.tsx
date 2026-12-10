@@ -48,11 +48,12 @@ import type {
 import EditNamespaceDialog from "@/components/EditNamespaceDialog";
 import NoneValue from "@/components/NoneValue";
 import PageShell from "@/components/PageShell";
+import Pill from "@/components/Pill";
 import RoleManager from "@/components/RoleManager";
 import { useNamespaces } from "@/hooks/useNamespaces";
 import { type MessageKey, useI18n } from "@/i18n";
 import { can } from "@/iam";
-import { formatMicros, toEndOfLocalDay } from "@/infra/datetime";
+import { formatMicros, formatStamp, formatUptime, toEndOfLocalDay } from "@/infra/datetime";
 import { API_PREFIX } from "@/infra/env";
 import { deleteJson, errorMessage, getJson, postJson, putJson } from "@/infra/http";
 import { refreshPermissions } from "@/infra/session";
@@ -108,14 +109,6 @@ const QUALITY_LABEL: Record<string, MessageKey> = {
   nameCollisions: "nsOverview.stats.quality.kind.nameCollisions",
 };
 
-/** RFC3339 → 本地时间，精确到分钟 */
-function formatStamp(value: string | null): string | null {
-  if (!value) return null;
-  const time = new Date(value);
-  if (Number.isNaN(time.getTime())) return value;
-  return time.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
-}
-
 function defaultTimelineRange() {
   const to = new Date();
   const from = new Date(to);
@@ -141,50 +134,6 @@ function nackSummaryItems(value: unknown): Array<{ message: string; count: numbe
     }
     return [];
   });
-}
-
-/** 20px 状态标签：与空间列表同款（圆点承担语义色，文字保持中性） */
-function Pill({
-  tone,
-  children,
-}: {
-  tone: "ok" | "warn" | "danger" | "idle";
-  children: ReactNode;
-}) {
-  const toneClass = {
-    ok: "bg-ok-soft",
-    warn: "bg-warn-soft",
-    danger: "bg-danger-soft",
-    idle: "bg-idle-soft",
-  }[tone];
-  const dotClass = {
-    ok: "bg-ok",
-    warn: "bg-warn",
-    danger: "bg-danger",
-    idle: "bg-idle",
-  }[tone];
-  return (
-    <span
-      className={`inline-flex h-5 items-center gap-1 whitespace-nowrap rounded-tag px-1.5 text-micro font-medium text-ink-1 ${toneClass}`}
-    >
-      <span className={`size-1.5 shrink-0 rounded-full ${dotClass}`} aria-hidden />
-      {children}
-    </span>
-  );
-}
-
-/** 秒数 → 紧凑时长（`90s` / `5m` / `2h10m`）。只用于「自启动以来」这类粗粒度展示 */
-function formatUptime(secs: number): string {
-  if (secs < 60) return `${secs}s`;
-  const minutes = Math.floor(secs / 60);
-  if (minutes < 60) return `${minutes}m`;
-  const hours = Math.floor(minutes / 60);
-  return `${hours}h${minutes % 60}m`;
-}
-
-/** 秒数 → 「多久以前」的紧凑形态，单位由文案里的「前 / ago」补 */
-function formatAgo(secs: number): string {
-  return formatUptime(secs);
 }
 
 /** 一块内容的外壳：标题 + 右侧动作 + 内容 */
@@ -261,6 +210,7 @@ export default function NamespaceOverviewPage() {
   const [timelineLoading, setTimelineLoading] = useState(false);
   const [timelineRange, setTimelineRange] = useState(defaultTimelineRange);
   const [pushResults, setPushResults] = useState<PushResultView[] | null>(null);
+  const [pushResultsError, setPushResultsError] = useState<string | null>(null);
 
   // === 成员 ===
   /** 自定义角色管理弹窗 */
@@ -316,13 +266,16 @@ export default function NamespaceOverviewPage() {
   );
 
   const loadPushResults = useCallback(async () => {
+    setPushResultsError(null);
     try {
       const payload = await getJson<PushResultListResponse>(
         `${API_PREFIX}/namespaces/${nsId}/push-results?limit=50`,
       );
       setPushResults(payload.results);
-    } catch {
-      setPushResults([]);
+    } catch (err) {
+      // 失败不能退化成空列表：那会被读成「没有拒收」，与事实正好相反
+      setPushResults(null);
+      setPushResultsError(errorMessage(err));
     }
   }, [nsId]);
 
@@ -857,7 +810,7 @@ export default function NamespaceOverviewPage() {
                       <span className="text-micro text-ink-3 tnum">
                         {t("nsOverview.stats.errorLine", {
                           count: item.count,
-                          ago: formatAgo(item.lastSeenSecs),
+                          ago: formatUptime(item.lastSeenSecs),
                         })}
                       </span>
                     </li>
@@ -1100,7 +1053,9 @@ export default function NamespaceOverviewPage() {
             />
           }
         >
-          {pushResults === null ? (
+          {pushResultsError ? (
+            <SectionError message={pushResultsError} onRetry={() => void loadPushResults()} />
+          ) : pushResults === null ? (
             <p className="px-5 py-6 text-center text-meta text-ink-3">{t("common.loading")}</p>
           ) : pushResults.length === 0 ? (
             <p className="px-5 py-8 text-center text-meta text-ink-3">{t("push.empty")}</p>

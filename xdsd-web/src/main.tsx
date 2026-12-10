@@ -14,6 +14,7 @@ import ReactDOM from "react-dom/client";
 import { BrowserRouter } from "react-router";
 
 import App from "./App";
+import ErrorBoundary from "./components/ErrorBoundary";
 import { ARCO_LOCALE } from "./i18n";
 import { installClientErrorReporting } from "./infra/client-errors";
 import { loadPublicSettings } from "./infra/public-settings";
@@ -39,7 +40,9 @@ function Root() {
   return (
     <ConfigProvider locale={ARCO_LOCALE[language]}>
       <BrowserRouter>
-        <App />
+        <ErrorBoundary>
+          <App />
+        </ErrorBoundary>
       </BrowserRouter>
     </ConfigProvider>
   );

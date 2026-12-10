@@ -17,7 +17,8 @@ import UserAvatar from "@/components/UserAvatar";
 import { useNamespaces } from "@/hooks/useNamespaces";
 import { useI18n } from "@/i18n";
 import { can, canSystem } from "@/iam";
-import { API_PREFIX } from "@/infra/env";
+import { formatStamp, formatUptime } from "@/infra/datetime";
+import { API_BASE_URL, API_PREFIX } from "@/infra/env";
 import { errorMessage, getJson, postJson } from "@/infra/http";
 import { useRuntimeStore } from "@/stores/runtime";
 
@@ -25,15 +26,6 @@ import { useRuntimeStore } from "@/stores/runtime";
 const VISIBLE_LIMIT = 6;
 const RECENT_ACTIVITY_LIMIT = 5;
 const RECENT_ACTIVITY_DAYS = 7;
-
-/** 秒数 → 紧凑时长（`90s` / `5m` / `2h10m`）：只用于粗粒度展示 */
-function formatUptime(secs: number): string {
-  if (secs < 60) return `${secs}s`;
-  const minutes = Math.floor(secs / 60);
-  if (minutes < 60) return `${minutes}m`;
-  const hours = Math.floor(minutes / 60);
-  return `${hours}h${minutes % 60}m`;
-}
 
 /** 数字统一千分位；指标卡不追求紧凑，先保证可读 */
 function formatCount(value: number): string {
@@ -61,13 +53,6 @@ function formatMillis(ms: number): string {
   return `${(ms / 1000).toFixed(1)} s`;
 }
 
-/** RFC3339（UTC）→ 本地时间，精确到分钟：这里只给人看个大概 */
-function formatStamp(value: string): string {
-  const time = new Date(value);
-  if (Number.isNaN(time.getTime())) return value;
-  return time.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
-}
-
 export default function OverviewPage() {
   const user = useRuntimeStore((state) => state.user);
   const permissions = useRuntimeStore((state) => state.permissions);
@@ -88,7 +73,7 @@ export default function OverviewPage() {
   const loadReadiness = useCallback(async () => {
     setReadiness("checking");
     try {
-      const response = await fetch("/readyz", { cache: "no-store" });
+      const response = await fetch(`${API_BASE_URL}/readyz`, { cache: "no-store" });
       setReadiness(
         response.status === 200 ? "ready" : response.status === 503 ? "notReady" : "unavailable",
       );

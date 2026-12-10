@@ -13,7 +13,7 @@
 
 import { Button, Drawer } from "@arco-design/web-react";
 import { IconLeft, IconRefresh } from "@arco-design/web-react/icon";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useParams } from "react-router";
 
 import type {
@@ -28,20 +28,12 @@ import type {
 } from "#/bindings";
 import PageShell from "@/components/PageShell";
 import { useI18n } from "@/i18n";
+import { formatUptime } from "@/infra/datetime";
 import { API_PREFIX } from "@/infra/env";
 import { errorMessage, getJson, HttpError } from "@/infra/http";
 
-/** 秒数 → 紧凑时长（`9s` / `5m` / `2h10m`） */
 /** 可用性窗口：与后端默认值一致，超了要显式传参 */
 const AVAILABILITY_DAYS = 30;
-
-function formatUptime(secs: number): string {
-  if (secs < 60) return `${secs}s`;
-  const minutes = Math.floor(secs / 60);
-  if (minutes < 60) return `${minutes}m`;
-  const hours = Math.floor(minutes / 60);
-  return `${hours}h${minutes % 60}m`;
-}
 
 /** 事件类型 → 文案键。写成查表而不是拼字符串：i18n 的键是字面量联合类型。 */
 const EVENT_KEY = {
@@ -94,13 +86,27 @@ export default function InstancesPage() {
   } | null>(null);
   const [historyError, setHistoryError] = useState<string | null>(null);
 
+  /** 请求序号：切服务/空间时旧响应可能后到，不能让它覆盖新页面 */
+  const loadSeq = useRef(0);
+  const historySeq = useRef(0);
+  /** 当前服务级面板展示的是哪个服务；只在换服务时清空，刷新按钮不该让它闪一下 */
+  const infoFor = useRef<string | null>(null);
+
   const load = useCallback(async () => {
+    const seq = ++loadSeq.current;
     setError(null);
     setUnavailable(false);
+    // 换服务时先清掉上一份服务级数据：新服务若不在列表里，不能留着旧的标题
+    if (infoFor.current !== service) {
+      infoFor.current = service;
+      setServiceInfo(null);
+      setServiceUptime(null);
+    }
     try {
       const payload = await getJson<InstanceListResponse>(
         `${API_PREFIX}/namespaces/${nsId}/instances`,
       );
+      if (seq !== loadSeq.current) return;
       // 接口是空间级的：服务维度收在这一层，页面不再有筛选状态
       setInstances(payload.instances.filter((item) => item.service === service));
 
@@ -110,17 +116,19 @@ export default function InstancesPage() {
           `${API_PREFIX}/namespaces/${nsId}/services`,
         );
         const found = list.services.find((item) => item.name === service) ?? null;
+        if (seq !== loadSeq.current) return;
         setServiceInfo(found);
         if (found) {
           const availability = await getJson<AvailabilityListResponse>(
-            `${API_PREFIX}/namespaces/${nsId}/availability?serviceIds=${found.id}&days=30`,
+            `${API_PREFIX}/namespaces/${nsId}/availability?serviceIds=${found.id}&days=${AVAILABILITY_DAYS}`,
           );
-          setServiceUptime(availability.services[0] ?? null);
+          if (seq === loadSeq.current) setServiceUptime(availability.services[0] ?? null);
         }
       } catch {
         // 概览拿不到就不显示，不影响实例列表
       }
     } catch (err) {
+      if (seq !== loadSeq.current) return;
       // 503 = 这个部署没接注册表，与「没有实例」是两件事
       if (err instanceof HttpError && err.status === 503) {
         setUnavailable(true);
@@ -142,6 +150,7 @@ export default function InstancesPage() {
    */
   const openHistory = useCallback(
     async (instanceKey: string) => {
+      const seq = ++historySeq.current;
       setHistoryError(null);
       setHistory({ key: instanceKey, events: [], runs: [] });
       try {
@@ -151,9 +160,11 @@ export default function InstancesPage() {
           getJson<{ events: InstanceEventView[] }>(`${base}/events`),
           getJson<{ runs: InstanceRunView[] }>(`${base}/availability?days=${AVAILABILITY_DAYS}`),
         ]);
-        setHistory({ key: instanceKey, events: events.events, runs: availability.runs });
+        if (seq === historySeq.current) {
+          setHistory({ key: instanceKey, events: events.events, runs: availability.runs });
+        }
       } catch (err) {
-        setHistoryError(errorMessage(err));
+        if (seq === historySeq.current) setHistoryError(errorMessage(err));
       }
     },
     [nsId],
@@ -393,7 +404,11 @@ export default function InstancesPage() {
         width={520}
         footer={null}
         unmountOnExit
-        onCancel={() => setHistory(null)}
+        onCancel={() => {
+          // 关掉抽屉时把在飞的请求作废，否则它回来会把抽屉重新打开
+          historySeq.current += 1;
+          setHistory(null);
+        }}
       >
         {history ? (
           <div className="flex flex-col gap-4">

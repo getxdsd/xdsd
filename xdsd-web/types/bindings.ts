@@ -1709,10 +1709,11 @@ export type TotpLoginRequest = { ticket: string,
  */
 code: string, 
 /**
- * 保持登录的天数；缺省 / `null` = 按默认会话时长
- * （上限值定义在 `KEEP_SIGNED_DAYS`）
+ * 保持登录的小时数；缺省 / `null` = 按默认会话时长。
+ *
+ * 超过上限按上限签发（不报错）：申请方多填了不该导致登录失败。
  */
-keepSignedDays?: number, userAgent: string | null, };
+keepSignedHours?: number, userAgent: string | null, };
 
 /**
  * 新生成的一批恢复码。**只在生成时出现一次**，之后只能重新生成。

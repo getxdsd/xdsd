@@ -43,19 +43,13 @@ import type {
 import { YamlField } from "@/components/CodeEditor";
 import { useI18n } from "@/i18n";
 import { can } from "@/iam";
-import { isPast, toRfc3339 } from "@/infra/datetime";
+import { formatStamp, isPast, toRfc3339 } from "@/infra/datetime";
 import { API_PREFIX } from "@/infra/env";
 import { deleteJson, errorMessage, getJson, HttpError, postJson, putJson } from "@/infra/http";
 import { useRuntimeStore } from "@/stores/runtime";
 
 /** 语法校验的防抖窗口：边打字边预检，但不能每敲一个字打一次接口 */
 const PREVIEW_DEBOUNCE_MS = 500;
-
-function formatStamp(value: string): string {
-  const time = new Date(value);
-  if (Number.isNaN(time.getTime())) return value;
-  return time.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
-}
 
 // 「生效窗口」的两个时间字段：空值 = 立即生效 / 永不过期
 
@@ -99,6 +93,8 @@ export default function BaseConfigsTab({
   /** 语法预检结果：null = 还没检 / 校验中 */
   const [parsable, setParsable] = useState<{ ok: boolean; errors: string[] } | null>(null);
   const previewTimer = useRef<number | null>(null);
+  /** 预检请求序号：连打时只认最后一次，旧结果不能盖掉新内容 */
+  const previewSeq = useRef(0);
 
   /** 窗口调整 */
   const [windowing, setWindowing] = useState<ConfigView | null>(null);
@@ -133,6 +129,9 @@ export default function BaseConfigsTab({
   // === 编辑 ===
 
   const openEditor = (target: ConfigView | "new") => {
+    // 换一条配置：在飞的预检作废，别让它把结果写到新表单上
+    previewSeq.current += 1;
+    if (previewTimer.current !== null) window.clearTimeout(previewTimer.current);
     setEditing(target);
     setParsable(null);
     const source = target === "new" ? "" : target.source;
@@ -149,19 +148,31 @@ export default function BaseConfigsTab({
   /** 内容变化 → 防抖预检语法 */
   const schedulePreview = (source: string) => {
     if (previewTimer.current !== null) window.clearTimeout(previewTimer.current);
+    const seq = ++previewSeq.current;
     previewTimer.current = window.setTimeout(async () => {
       try {
         const result = await postJson<{ parsable: boolean; errors: string[] }>(
           `${API_PREFIX}/namespaces/${nsId}/configs/preview`,
           { key: "preview", source, publishedAt: null, expiresAt: null },
         );
+        // 打字快过往返时，先发的请求可能后到：只认最新一次
+        if (seq !== previewSeq.current) return;
         setParsable({ ok: result.parsable, errors: result.errors });
       } catch {
         // 预检失败不打断编辑：保存时后端还会再校验一次
-        setParsable(null);
+        if (seq === previewSeq.current) setParsable(null);
       }
     }, PREVIEW_DEBOUNCE_MS);
   };
+
+  // 卸载时既清定时器也作废在飞的请求：抽屉关了就不该再有状态写入
+  useEffect(
+    () => () => {
+      if (previewTimer.current !== null) window.clearTimeout(previewTimer.current);
+      previewSeq.current += 1;
+    },
+    [],
+  );
 
   const submitEditor = async () => {
     let values: { key: string; source: string; publishedAt?: unknown; expiresAt?: unknown };

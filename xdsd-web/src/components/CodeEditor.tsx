@@ -10,13 +10,15 @@ import { rust } from "@codemirror/lang-rust";
 import { yaml } from "@codemirror/lang-yaml";
 import { oneDark } from "@codemirror/theme-one-dark";
 import CodeMirror from "@uiw/react-codemirror";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 /** 应用主题挂在 `body[arco-theme]` 上，这里跟着它走。 */
 function useIsDark(): boolean {
-  const read = () => document.body.getAttribute("arco-theme") === "dark";
-  const [dark, setDark] = useState(read);
+  const [dark, setDark] = useState(() => document.body.getAttribute("arco-theme") === "dark");
   useEffect(() => {
+    const read = () => document.body.getAttribute("arco-theme") === "dark";
+    // 挂载前主题可能已经切过一次，先对齐一次再订阅
+    setDark(read());
     const observer = new MutationObserver(() => setDark(read()));
     observer.observe(document.body, {
       attributes: true,
@@ -57,6 +59,31 @@ interface CodeSurfaceProps {
 }
 
 /**
+ * CodeMirror 把 `extensions` / `basicSetup` / `onChange` 都当成 effect 依赖，
+ * 任何一个换了身份就整份 reconfigure。所以这三样必须是稳定引用——
+ * 否则每次按键（父组件重渲染）都会重建一次编辑器状态。
+ */
+const BASIC_SETUP = {
+  lineNumbers: true,
+  foldGutter: false,
+  autocompletion: false,
+  // 代码块不需要 tab 焦点陷阱，Tab 键保持「缩进」语义
+  indentOnInput: true,
+} as const;
+
+const BASIC_SETUP_EDIT = {
+  ...BASIC_SETUP,
+  highlightActiveLine: true,
+  highlightActiveLineGutter: true,
+} as const;
+
+const BASIC_SETUP_READ = {
+  ...BASIC_SETUP,
+  highlightActiveLine: false,
+  highlightActiveLineGutter: false,
+} as const;
+
+/**
  * 一个代码面板。`readOnly` 为真时退化成纯展示，和编辑器长得一模一样。
  *
  * 行号在只读态保留：看 YAML 结构时经常要指「第 12 行那个字段」。
@@ -71,6 +98,14 @@ function CodeSurface({
   placeholder,
 }: CodeSurfaceProps) {
   const dark = useIsDark();
+  const extensions = useMemo(() => [languageOf(lang)], [lang]);
+  // 回调经 ref 转发：调用方每次都传新的箭头函数也不会触发 reconfigure
+  const onChangeRef = useRef(onChange);
+  useEffect(() => {
+    onChangeRef.current = onChange;
+  });
+  const handleChange = useCallback((next: string) => onChangeRef.current?.(next), []);
+
   return (
     <div
       className="overflow-hidden rounded-control border border-line"
@@ -80,20 +115,12 @@ function CodeSurface({
         value={value}
         height={height}
         theme={dark ? oneDark : "light"}
-        extensions={[languageOf(lang)]}
+        extensions={extensions}
         editable={!readOnly}
         readOnly={readOnly}
-        onChange={onChange}
+        onChange={handleChange}
         placeholder={placeholder}
-        basicSetup={{
-          lineNumbers: true,
-          foldGutter: false,
-          highlightActiveLine: !readOnly,
-          highlightActiveLineGutter: !readOnly,
-          autocompletion: false,
-          // 代码块不需要 tab 焦点陷阱，Tab 键保持「缩进」语义
-          indentOnInput: true,
-        }}
+        basicSetup={readOnly ? BASIC_SETUP_READ : BASIC_SETUP_EDIT}
         className="text-meta"
       />
     </div>

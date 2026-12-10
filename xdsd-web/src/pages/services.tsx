@@ -33,24 +33,10 @@ import PageShell from "@/components/PageShell";
 import { useNamespaces } from "@/hooks/useNamespaces";
 import { useI18n } from "@/i18n";
 import { can } from "@/iam";
+import { formatStamp, formatUptime } from "@/infra/datetime";
 import { API_PREFIX } from "@/infra/env";
 import { deleteJson, errorMessage, getJson, putJson } from "@/infra/http";
 import { useRuntimeStore } from "@/stores/runtime";
-
-/** 秒数 → 紧凑时长（`48m` / `7h` / `720h`）。可用性的分母用它，一眼看到量级。 */
-function formatUptime(secs: number): string {
-  if (secs < 60) return `${Math.round(secs)}s`;
-  const minutes = Math.floor(secs / 60);
-  if (minutes < 60) return `${minutes}m`;
-  return `${Math.floor(minutes / 60)}h`;
-}
-
-/** RFC3339 → 本地时间，精确到分钟 */
-function formatStamp(value: string): string {
-  const time = new Date(value);
-  if (Number.isNaN(time.getTime())) return value;
-  return time.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
-}
 
 /** 列表卡片窗口；详情日历单独展示近 365 天。 */
 const UPTIME_DAYS = 30;
@@ -203,6 +189,7 @@ export default function ServicesPage() {
   const calendarCells = uptimeCalendar(annualAvailability);
   const annualRequestId = useRef(0);
   const servicePushRequestId = useRef(0);
+  const detailRequestId = useRef(0);
 
   /** 编辑弹窗：`null` = 关闭 */
   const [editing, setEditing] = useState<ServiceView | null>(null);
@@ -322,15 +309,12 @@ export default function ServicesPage() {
       .join("\n");
   }
 
-  /** 读取服务详情：生效回显和年度可用性各自显示加载态，互不阻塞 */
   /**
-   * 复制徽章地址。
+   * 徽章地址：与页面上展示的那张同源、同窗口。
    *
-   * 用当前站的 origin 拼 `/api/badge/...`：开发由 vite 的 `/api` 代理转发，dist 并进
-   * ctl 之后同源直连——两种形态是同一个地址。
-   * 地址带 `lang=zh-cn`，贴进中文 README 不用再改。
+   * 用相对路径拼 `/api/badge/...`：开发由 vite 的 `/api` 代理转发，dist 并进 ctl
+   * 之后同源直连——两种形态是同一个地址。带 `lang=zh-cn`，贴进中文 README 不用再改。
    */
-  /** 徽章地址：与页面上展示的那张同源、同窗口，复制出去和看到的一致。 */
   function badgeUrl(name: string): string {
     return `/api/badge/${encodeURIComponent(nsId)}/${encodeURIComponent(name)}/available.svg?lang=zh-cn&days=${windowDays}`;
   }
@@ -357,6 +341,7 @@ export default function ServicesPage() {
 
   const loadDetail = useCallback(
     async (service: ServiceView) => {
+      const requestId = ++detailRequestId.current;
       setDetail(service);
       setEffective(null);
       setEffectiveError(null);
@@ -365,11 +350,11 @@ export default function ServicesPage() {
         const payload = await getJson<EffectivePolicyResponse>(
           `${API_PREFIX}/namespaces/${nsId}/services/${service.id}/effective`,
         );
-        setEffective(payload);
+        if (requestId === detailRequestId.current) setEffective(payload);
       } catch (err) {
-        setEffectiveError(errorMessage(err));
+        if (requestId === detailRequestId.current) setEffectiveError(errorMessage(err));
       } finally {
-        setEffectiveLoading(false);
+        if (requestId === detailRequestId.current) setEffectiveLoading(false);
       }
     },
     [nsId],

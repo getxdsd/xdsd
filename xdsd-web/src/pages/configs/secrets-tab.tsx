@@ -29,6 +29,7 @@ import type {
 } from "#/bindings";
 import { useI18n } from "@/i18n";
 import { can } from "@/iam";
+import { formatStamp } from "@/infra/datetime";
 import { API_PREFIX } from "@/infra/env";
 import { deleteJson, errorMessage, getJson, HttpError, postJson, putJson } from "@/infra/http";
 import { useRuntimeStore } from "@/stores/runtime";
@@ -38,13 +39,6 @@ const VALUE_LIMIT = 64 * 1024;
 
 function byteLength(text: string): number {
   return new TextEncoder().encode(text).length;
-}
-
-/** RFC3339 → 本地时间，精确到分钟 */
-function formatStamp(value: string): string {
-  const time = new Date(value);
-  if (Number.isNaN(time.getTime())) return value;
-  return time.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
 }
 
 export default function SecretsTab({ nsId }: { nsId: string }) {

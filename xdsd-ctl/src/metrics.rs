@@ -78,8 +78,9 @@ pub struct ErrorKey {
 #[derive(Clone, Debug)]
 pub struct ErrorStat {
     pub count: u64,
-    /// 距进程启动的秒数（相对时间，不引入时区问题）
-    pub last_seen_secs: u64,
+    /// 最近一次出现**之后过了多久**由读取方现算；存时刻而不是秒数，
+    /// 否则「多久以前」会永远停在写入那一刻的值上。
+    pub last_seen: std::time::Instant,
 }
 
 /// 某个实例最近一次推送回执。
@@ -90,8 +91,8 @@ pub struct ErrorStat {
 pub struct ClientPush {
     pub version: i64,
     pub acked: bool,
-    /// 距进程启动的秒数
-    pub at_secs: u64,
+    /// 回执到达时刻；对外报「多久以前」时现算，不存秒数
+    pub at: std::time::Instant,
 }
 
 /// 某空间某类资源的推送回执。
@@ -353,7 +354,7 @@ impl Metrics {
             && !map.contains_key(&(namespace.to_string(), client.to_string()))
             && let Some(oldest) = map
                 .iter()
-                .min_by_key(|(_, stat)| stat.at_secs)
+                .min_by_key(|(_, stat)| stat.at)
                 .map(|(key, _)| key.clone())
         {
             map.remove(&oldest);
@@ -363,7 +364,7 @@ impl Metrics {
             ClientPush {
                 version,
                 acked,
-                at_secs: self.uptime_secs(),
+                at: std::time::Instant::now(),
             },
         );
     }
@@ -438,19 +439,19 @@ impl Metrics {
             })
             .inc();
 
-        let now = self.uptime_secs();
+        let now = std::time::Instant::now();
         let Ok(mut errors) = self.errors.lock() else {
             return;
         };
         if let Some(stat) = errors.get_mut(&key) {
             stat.count += 1;
-            stat.last_seen_secs = now;
+            stat.last_seen = now;
             return;
         }
         if errors.len() >= MAX_ERROR_KEYS
             && let Some(oldest) = errors
                 .iter()
-                .min_by_key(|(_, stat)| stat.last_seen_secs)
+                .min_by_key(|(_, stat)| stat.last_seen)
                 .map(|(key, _)| key.clone())
         {
             errors.remove(&oldest);
@@ -459,7 +460,7 @@ impl Metrics {
             key,
             ErrorStat {
                 count: 1,
-                last_seen_secs: now,
+                last_seen: now,
             },
         );
     }

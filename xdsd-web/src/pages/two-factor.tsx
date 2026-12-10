@@ -28,14 +28,11 @@ import { useBrandName } from "@/infra/public-settings";
 const DESKTOP = window.matchMedia("(pointer: fine)").matches;
 
 /**
- * 勾上「保持登录」时申请的天数。上限由服务端 `KEEP_SIGNED_DAYS` 校验（超了截断），
- * 文案用 `{days}` 插值引用它，不要在这里再写一遍数字。
+ * 勾上「保持登录」时申请的时长。协议按**小时**传（超过服务端上限由它封顶，不报错），
+ * 而界面上给人看的是天数——两个单位在这里换算一次，文案不要各写一份。
  */
-const KEEP_SIGNED_DAYS = 7;
-
-if (import.meta.env.DEV && KEEP_SIGNED_DAYS < 1) {
-  console.error(`[two-factor] KEEP_SIGNED_DAYS=${KEEP_SIGNED_DAYS} 不合法`);
-}
+const KEEP_SIGNED_HOURS = 7 * 24;
+const KEEP_SIGNED_DAYS = KEEP_SIGNED_HOURS / 24;
 
 /** 从登录页带过来的东西 */
 interface TwoFactorState {
@@ -82,9 +79,8 @@ export default function TwoFactorPage() {
       const response = await postJson<LoginResponse>(`${API_PREFIX}/auth/login/totp`, {
         ticket: state.ticket,
         code: values.code.trim(),
-        // 不勾选就传 null：字段缺省与 null 都表示按默认会话时长签发，
-        // 明确传 null 是为了让「用户没要求延长」这件事在请求里可见
-        keepSignedDays: keepSigned ? KEEP_SIGNED_DAYS : undefined,
+        // 不勾选就省略字段：与传 null 等价，都按默认时长签发
+        keepSignedHours: keepSigned ? KEEP_SIGNED_HOURS : undefined,
         userAgent: window.navigator.userAgent,
       } satisfies TotpLoginRequest);
 
@@ -194,7 +190,7 @@ export default function TwoFactorPage() {
             ) : null}
             {/*
               默认不勾选：内部工具也可能是共用机器，保持登录不该替人决定。
-              这一行不进 Form：Checkbox 的值是 boolean，而请求体要的是天数。
+              这一行不进 Form：Checkbox 的值是 boolean，而请求体要的是小时数。
               checkbox 上按 Enter 浏览器什么都不做，这里只把 Enter 转交给表单。
             */}
             <div className="mt-4 flex">

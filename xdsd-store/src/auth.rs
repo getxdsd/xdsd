@@ -11,20 +11,22 @@ use xdsd_core::dto::SettingValue;
 
 /// 访问令牌默认有效期（小时）：不申请「保持登录」时用它，到期重登。
 pub const SESSION_TTL_HOURS: u64 = 12;
-/// 可以申请的最长「保持登录」天数，同时也是 `session` 类令牌的硬上限。
-pub const KEEP_SIGNED_DAYS: u64 = 7;
+/// 可以申请的最长「保持登录」小时数，同时也是 `session` 类令牌的硬上限。
+///
+/// 按小时而不是按天：申请方可以要「一天半」，也不必在单位上做两次换算。
+pub const KEEP_SIGNED_HOURS: u64 = 7 * 24;
 /// CI 长期令牌的硬上限。
 pub const CI_TOKEN_MAX_DAYS: u64 = 90;
 
-/// 会话有效期：`keep_days = 0` 用默认时长，其余按天数。
+/// 会话有效期：`keep_hours = 0` 用默认时长，其余按小时。
 ///
 /// 上限校验在调用方（handler）做，这里不截断；`issue_token` 里另有一道 cap 兜底，
 /// 防止绕过 handler 直接调用。
-pub fn session_ttl(keep_days: u64) -> std::time::Duration {
-    if keep_days == 0 {
+pub fn session_ttl(keep_hours: u64) -> std::time::Duration {
+    if keep_hours == 0 {
         std::time::Duration::from_secs(SESSION_TTL_HOURS * 3_600)
     } else {
-        std::time::Duration::from_secs(keep_days * 86_400)
+        std::time::Duration::from_secs(keep_hours * 3_600)
     }
 }
 
@@ -817,8 +819,8 @@ pub async fn issue_token_as(
 ) -> Result<(Token, String), Error> {
     let cap = match kind {
         "ci" => std::time::Duration::from_secs(CI_TOKEN_MAX_DAYS * 86_400),
-        // 会话上限即允许申请的最长天数：普通登录只给默认时长，传超了按上限截断
-        "session" => std::time::Duration::from_secs(KEEP_SIGNED_DAYS * 86_400),
+        // 会话上限即允许申请的最长小时数：普通登录只给默认时长，传超了按上限截断
+        "session" => std::time::Duration::from_secs(KEEP_SIGNED_HOURS * 3_600),
         // 未知 kind 不给长会话：将来新增的 kind 不该因为没列出来就默认拿到长有效期
         _ => std::time::Duration::from_secs(SESSION_TTL_HOURS * 3_600),
     };
@@ -2282,14 +2284,17 @@ mod tests {
         cleanup(&db, &email).await;
     }
 
-    /// 「保持登录」按天数生效，且 `session` 类的硬上限就是 `KEEP_SIGNED_DAYS`
+    /// 「保持登录」按小时生效，且 `session` 类的硬上限就是 `KEEP_SIGNED_HOURS`
     /// （上限写错会让长会话被静默截短，用户第二天就得重登）
     #[tokio::test]
-    async fn keep_signed_days_grants_requested_days() {
-        // 纯函数：0 = 默认时长，其余按天数
+    async fn keep_signed_hours_grants_requested_hours() {
+        // 纯函数：0 = 默认时长，其余按小时
         assert_eq!(session_ttl(0).as_secs(), SESSION_TTL_HOURS * 3_600);
-        assert_eq!(session_ttl(7).as_secs(), 7 * 86_400);
-        assert_eq!(session_ttl(3).as_secs(), 3 * 86_400);
+        assert_eq!(
+            session_ttl(KEEP_SIGNED_HOURS).as_secs(),
+            KEEP_SIGNED_HOURS * 3_600
+        );
+        assert_eq!(session_ttl(36).as_secs(), 36 * 3_600);
 
         let db = db().await;
         let email = unique_email("t-auth-remember");
@@ -2306,14 +2311,21 @@ mod tests {
         .await
         .expect("建用户失败");
 
-        // 申请多少天就该拿到多少天
-        issue_token(&db, &user.id, "session", session_ttl(7), None, None)
-            .await
-            .expect("签发失败");
-        let days = session_days(&db, &user.id).await;
+        // 申请多少小时就该拿到多少小时
+        issue_token(
+            &db,
+            &user.id,
+            "session",
+            session_ttl(KEEP_SIGNED_HOURS),
+            None,
+            None,
+        )
+        .await
+        .expect("签发失败");
+        let hours = session_hours(&db, &user.id).await;
         assert_eq!(
-            days as u64, KEEP_SIGNED_DAYS,
-            "应拿到申请的天数，实际 {days}"
+            hours as u64, KEEP_SIGNED_HOURS,
+            "应拿到申请的小时数，实际 {hours}"
         );
 
         // 即使调用方传一年，`session` 也只会被截到上限，不会短回默认时长
@@ -2327,20 +2339,20 @@ mod tests {
         )
         .await
         .expect("签发失败");
-        let days = session_days(&db, &user.id).await;
+        let hours = session_hours(&db, &user.id).await;
         assert_eq!(
-            days as u64, KEEP_SIGNED_DAYS,
-            "超长 TTL 应截到上限，实际 {days}"
+            hours as u64, KEEP_SIGNED_HOURS,
+            "超长 TTL 应截到上限，实际 {hours}"
         );
 
         cleanup(&db, &email).await;
     }
 
-    /// 最近一条 `session` 类令牌还剩多少天（整数天）
-    async fn session_days(db: &DatabaseConnection, user_id: &str) -> i64 {
+    /// 最近一条 `session` 类令牌还剩多少小时（整数小时）
+    async fn session_hours(db: &DatabaseConnection, user_id: &str) -> i64 {
         let stmt = Statement::from_sql_and_values(
             DbBackend::Postgres,
-            r#"SELECT (EXTRACT(EPOCH FROM ("expires_at" - now())) / 86400)::bigint AS "days"
+            r#"SELECT (EXTRACT(EPOCH FROM ("expires_at" - now())) / 3600)::bigint AS "hours"
                  FROM "xdsd"."sessions" WHERE "user_id" = $1::uuid AND "kind" = 'session'
              ORDER BY "created_at" DESC LIMIT 1"#,
             [user_id.into()],
@@ -2350,7 +2362,7 @@ mod tests {
             .await
             .expect("查询失败")
             .expect("应有令牌");
-        row.try_get("", "days").expect("读天数失败")
+        row.try_get("", "hours").expect("读小时数失败")
     }
 
     #[test]

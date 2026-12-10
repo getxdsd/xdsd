@@ -24,7 +24,7 @@ export function saveJson(key: string, value: unknown): void {
   }
 }
 
-export function removeKey(key: string): void {
+function removeKey(key: string): void {
   try {
     localStorage.removeItem(key);
   } catch {

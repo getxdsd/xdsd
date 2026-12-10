@@ -161,11 +161,12 @@ pub struct TotpLoginRequest {
     pub ticket: String,
     /// 6 位 TOTP 或恢复码
     pub code: String,
-    /// 保持登录的天数；缺省 / `null` = 按默认会话时长
-    /// （上限值定义在 `KEEP_SIGNED_DAYS`）
+    /// 保持登录的小时数；缺省 / `null` = 按默认会话时长。
+    ///
+    /// 超过上限按上限签发（不报错）：申请方多填了不该导致登录失败。
     #[serde(default)]
     #[ts(optional)]
-    pub keep_signed_days: Option<u64>,
+    pub keep_signed_hours: Option<u64>,
     pub user_agent: Option<String>,
 }
 

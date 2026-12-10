@@ -25,6 +25,9 @@ let socket: WebSocket | null = null;
 let wanted = false;
 let attempt = 0;
 let timer: number | null = null;
+// 连接代次：每次 `connect` 自增，`stopWs` 也自增。等在票据上的旧 `connect`
+// 回来时对不上号就直接退出，避免登出→登录之间留下第二条连接
+let generation = 0;
 const listeners = new Set<Listener>();
 
 /** 订阅服务端消息；返回取消订阅的函数。不认识的 `type` 由调用方自己筛。 */
@@ -45,6 +48,7 @@ export function startWs(): void {
 export function stopWs(): void {
   wanted = false;
   attempt = 0;
+  generation += 1;
   if (timer !== null) {
     window.clearTimeout(timer);
     timer = null;
@@ -61,9 +65,10 @@ function endpoint(): string {
 }
 
 async function connect(): Promise<void> {
+  const gen = ++generation;
   const ticket = await acquireTicket();
-  // 等票的这几百毫秒里可能已经登出/主动停了
-  if (!wanted) return;
+  // 等票的这几百毫秒里可能已经登出/主动停了，也可能又开了一轮连接
+  if (gen !== generation || !wanted) return;
   if (!ticket) {
     // 拿不到票通常是会话已经失效：`schedule()` 会看 `store.user` 决定还要不要再试
     schedule();
@@ -95,7 +100,8 @@ async function connect(): Promise<void> {
   next.onerror = () => {};
   next.onclose = () => {
     if (socket === next) socket = null;
-    schedule();
+    // 被更新的一代取代的连接关闭时不该安排重连，否则会多出一条并行的连接
+    if (gen === generation) schedule();
   };
 }
 
