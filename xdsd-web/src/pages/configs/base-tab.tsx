@@ -67,7 +67,13 @@ function stateOf(config: ConfigView): ConfigState {
   return "active";
 }
 
-export default function BaseConfigsTab({ nsId }: { nsId: string }) {
+export default function BaseConfigsTab({
+  nsId,
+  focusId,
+}: {
+  nsId: string;
+  focusId: string | null;
+}) {
   const { t } = useI18n();
   const permissions = useRuntimeStore((state) => state.permissions);
   const canWrite = can(permissions, nsId, "config", "write");
@@ -108,6 +114,7 @@ export default function BaseConfigsTab({ nsId }: { nsId: string }) {
   const [historyError, setHistoryError] = useState<string | null>(null);
   const [diff, setDiff] = useState<ConfigDiffResponse | null>(null);
   const [diffFrom, setDiffFrom] = useState<number | null>(null);
+  const focusedId = useRef<string | null>(null);
 
   const load = useCallback(async () => {
     setError(null);
@@ -251,6 +258,14 @@ export default function BaseConfigsTab({ nsId }: { nsId: string }) {
     },
     [nsId],
   );
+
+  useEffect(() => {
+    if (!focusId || !configs || focusedId.current === focusId) return;
+    const config = configs.find((item) => item.id === focusId);
+    if (!config) return;
+    focusedId.current = focusId;
+    void openHistory(config);
+  }, [configs, focusId, openHistory]);
 
   const loadDiff = async (version: number) => {
     if (!historyOf) return;

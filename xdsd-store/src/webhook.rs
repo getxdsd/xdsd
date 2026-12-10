@@ -37,6 +37,9 @@ pub const MAX_ATTEMPTS: u32 = 5;
 /// 空间级 webhook 定义里冷却时间的缺省值（YAML 未写 `cooldown_secs` 时）。
 pub const DEFAULT_WINDOW_SECS: u32 = 60;
 
+/// 领取后暂缓再次领取的租约；高于 curl 的 5 秒请求超时，进程崩溃后仍可恢复。
+const CLAIM_LEASE_SECS: i64 = 10;
+
 /// Webhook 操作失败。
 #[derive(Debug)]
 pub enum Error {
@@ -620,8 +623,9 @@ pub async fn enqueue_one(
 }
 
 /// 领起到期的 pending（`FOR UPDATE SKIP LOCKED`，多实例并发领取也安全）。
-/// 领取即 `attempts + 1`：领取后进程崩溃，行保持 pending、到点重领，
-/// 尝试次数不丢。已禁用的订阅者**不**过滤——关订阅者后已在队列的继续投完。
+/// 领取即 `attempts + 1` 并设置短租约：投递期间不会被其他轮询重复领取；
+/// 进程崩溃后租约到期可重领，尝试次数不丢。已禁用的订阅者**不**过滤——
+/// 关订阅者后已在队列的继续投完。
 pub async fn claim_due(db: &DatabaseConnection, limit: u32) -> Result<Vec<Delivery>, Error> {
     let stmt = Statement::from_sql_and_values(
         DbBackend::Postgres,
@@ -634,7 +638,8 @@ pub async fn claim_due(db: &DatabaseConnection, limit: u32) -> Result<Vec<Delive
              FOR UPDATE SKIP LOCKED
         )
         UPDATE "xdsd"."webhook_deliveries" d
-           SET "attempts" = d."attempts" + 1
+           SET "attempts" = d."attempts" + 1,
+               "next_attempt_at" = now() + make_interval(secs => $2::double precision)
           FROM due, "xdsd"."webhooks" w
          WHERE d."id" = due."id" AND w."id" = d."webhook_id"
         RETURNING d."id"::text AS "id", d."webhook_id"::text AS "webhook_id",
@@ -644,10 +649,32 @@ pub async fn claim_due(db: &DatabaseConnection, limit: u32) -> Result<Vec<Delive
                   d."context"::text AS "context",
                   d."occurrences", d."window_secs", d."attempts"
         "#,
-        [(limit as i32).into()],
+        [(limit as i32).into(), CLAIM_LEASE_SECS.into()],
     );
     let rows = db.query_all_raw(stmt).await.map_err(Error::Db)?;
     rows.iter().map(map_delivery).collect()
+}
+
+/// 返回最近一条 pending 投递距离可领取的秒数；到期项返回 `0`。
+/// 投递循环据此等待到重试时间，而不是固定频率扫描队列。
+pub async fn next_due_in_secs(db: &DatabaseConnection) -> Result<Option<i64>, Error> {
+    let stmt = Statement::from_string(
+        DbBackend::Postgres,
+        r#"
+        SELECT GREATEST(
+                   CEIL(EXTRACT(EPOCH FROM ("next_attempt_at" - now())))::bigint,
+                   0
+               ) AS "seconds"
+          FROM "xdsd"."webhook_deliveries"
+         WHERE "status" = 'pending'
+         ORDER BY "next_attempt_at"
+         LIMIT 1
+        "#,
+    );
+    let Some(row) = db.query_one_raw(stmt).await.map_err(Error::Db)? else {
+        return Ok(None);
+    };
+    row.try_get("", "seconds").map(Some).map_err(Error::Db)
 }
 
 fn map_delivery(row: &sea_orm::QueryResult) -> Result<Delivery, Error> {
@@ -694,6 +721,7 @@ pub async fn record_result(
                    WHEN $4::bigint IS NULL THEN 'failed'
                    ELSE 'pending' END,
                "delivered_at" = CASE WHEN $2::bool THEN now() ELSE "delivered_at" END,
+               "result_at" = now(),
                "last_error" = CASE WHEN $2::bool THEN NULL ELSE $3 END,
                "http_code" = $5,
                "next_attempt_at" = CASE
@@ -755,6 +783,18 @@ pub struct DeliveryRecord {
     pub delivered_at: Option<String>,
 }
 
+/// 首页可操作的终态失败投递摘要；不包含可能泄漏目标地址或凭据的错误原文。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecentFailure {
+    pub delivery_id: String,
+    pub webhook_id: String,
+    pub webhook_name: String,
+    pub event: String,
+    pub attempts: u32,
+    pub http_code: Option<i32>,
+    pub created_at: String,
+}
+
 const DELIVERY_COLUMNS: &str = r#""id"::text AS "id", "webhook_id"::text AS "webhook_id",
        "event", "status", "attempts", "occurrences", "http_code", "last_error",
        to_char("created_at" AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "created_at",
@@ -797,6 +837,48 @@ pub async fn list_deliveries(
     rows.iter().map(map_delivery_record).collect()
 }
 
+/// 全局最近的终态失败投递，供有 webhook 读取权限的首页工作台使用。
+pub async fn recent_failures(
+    db: &DatabaseConnection,
+    limit: u64,
+) -> Result<Vec<RecentFailure>, Error> {
+    if limit == 0 {
+        return Ok(Vec::new());
+    }
+    let stmt = Statement::from_sql_and_values(
+        DbBackend::Postgres,
+        r#"SELECT d."id"::text AS "delivery_id",
+                  d."webhook_id"::text AS "webhook_id",
+                  h."name" AS "webhook_name", d."event",
+                  GREATEST(d."attempts", 0) AS "attempts", d."http_code",
+                  to_char(d."created_at" AT TIME ZONE 'UTC',
+                          'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "created_at"
+             FROM "xdsd"."webhook_deliveries" d
+             JOIN "xdsd"."webhooks" h ON h."id" = d."webhook_id"
+            WHERE d."status" = 'failed'
+            ORDER BY d."created_at" DESC, d."id" DESC
+            LIMIT $1"#,
+        [(limit.min(100) as i64).into()],
+    );
+    let rows = db.query_all_raw(stmt).await.map_err(Error::Db)?;
+    rows.iter()
+        .map(|row| {
+            Ok(RecentFailure {
+                delivery_id: row.try_get("", "delivery_id").map_err(Error::Db)?,
+                webhook_id: row.try_get("", "webhook_id").map_err(Error::Db)?,
+                webhook_name: row.try_get("", "webhook_name").map_err(Error::Db)?,
+                event: row.try_get("", "event").map_err(Error::Db)?,
+                attempts: row
+                    .try_get::<i32>("", "attempts")
+                    .map_err(Error::Db)?
+                    .max(0) as u32,
+                http_code: row.try_get("", "http_code").map_err(Error::Db)?,
+                created_at: row.try_get("", "created_at").map_err(Error::Db)?,
+            })
+        })
+        .collect()
+}
+
 /// 列表页用：一次拿到多个 hook 各自最近一条投递记录。
 pub async fn last_deliveries(
     db: &DatabaseConnection,
@@ -824,8 +906,8 @@ pub async fn last_deliveries(
     Ok(out)
 }
 
-/// 手动重试一条投递：回到 pending、尝试次数归零、下次可被领取。
-/// 已成功（delivered）的记录不重投。
+/// 手动重试一条终态失败投递：回到 pending、尝试次数归零、立即可领取。
+/// 已成功或仍处于 pending（含领取租约）的记录不重投。
 pub async fn retry_delivery(db: &DatabaseConnection, delivery_id: &str) -> Result<bool, Error> {
     let stmt = Statement::from_sql_and_values(
         DbBackend::Postgres,
@@ -835,7 +917,7 @@ pub async fn retry_delivery(db: &DatabaseConnection, delivery_id: &str) -> Resul
                   "last_error" = NULL,
                   "http_code" = NULL,
                   "next_attempt_at" = now()
-            WHERE "id" = $1::uuid AND "status" <> 'delivered'"#,
+            WHERE "id" = $1::uuid AND "status" = 'failed'"#,
         [delivery_id.into()],
     );
     let result = db.execute_raw(stmt).await.map_err(Error::Db)?;

@@ -18,7 +18,10 @@
 //! 只会被最后一次调用覆盖，回答不了「哪些机器用过」；而按次记行是千万行/天的
 //! 量级。真需要追溯时，代理侧与入口网关的日志更权威。
 
-use sea_orm::{ConnectionTrait, DatabaseConnection, DbBackend, DbErr, Statement, TransactionTrait};
+use sea_orm::sea_query::ArrayType;
+use sea_orm::{
+    ConnectionTrait, DatabaseConnection, DbBackend, DbErr, Statement, TransactionTrait, Value,
+};
 use sha2::{Digest, Sha256};
 use std::fmt;
 
@@ -81,6 +84,16 @@ pub struct Record {
     pub expires_at: Option<String>,
     /// UTC RFC3339；`None` = 未吊销。
     pub revoked_at: Option<String>,
+}
+
+/// 一枚即将过期的数据面令牌。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Expiring {
+    pub id: String,
+    pub namespace_id: String,
+    pub namespace_name: String,
+    pub name: String,
+    pub expires_at: String,
 }
 
 impl Record {
@@ -233,6 +246,56 @@ pub async fn list(db: &DatabaseConnection, namespace_id: &str) -> Result<Vec<Rec
     );
     let rows = db.query_all_raw(stmt).await.map_err(Error::Db)?;
     rows.iter().map(map_row).collect()
+}
+
+/// 列出未来 30 天内到期、仍有效且未吊销的令牌。
+pub async fn expiring(
+    db: &DatabaseConnection,
+    namespace_ids: &[String],
+    limit: u64,
+) -> Result<Vec<Expiring>, Error> {
+    if namespace_ids.is_empty() || limit == 0 {
+        return Ok(Vec::new());
+    }
+    let ids = Value::Array(
+        ArrayType::String,
+        Some(Box::new(
+            namespace_ids
+                .iter()
+                .map(|id| Value::from(id.clone()))
+                .collect(),
+        )),
+    );
+    let stmt = Statement::from_sql_and_values(
+        DbBackend::Postgres,
+        r#"SELECT p."id"::text AS "id",
+                  p."namespace_id"::text AS "namespace_id",
+                  n."name" AS "namespace_name",
+                  p."name",
+                  to_char(p."expires_at" AT TIME ZONE 'UTC',
+                          'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "expires_at"
+             FROM "xdsd"."proxy_tokens" p
+             JOIN "xdsd"."namespaces" n ON n."id" = p."namespace_id"
+            WHERE p."namespace_id" = ANY($1::uuid[])
+              AND p."revoked_at" IS NULL
+              AND p."expires_at" > now()
+              AND p."expires_at" <= now() + interval '30 days'
+            ORDER BY p."expires_at", p."id"
+            LIMIT $2"#,
+        [ids, (limit.min(100) as i64).into()],
+    );
+    let rows = db.query_all_raw(stmt).await.map_err(Error::Db)?;
+    rows.iter()
+        .map(|row| {
+            Ok(Expiring {
+                id: row.try_get("", "id").map_err(Error::Db)?,
+                namespace_id: row.try_get("", "namespace_id").map_err(Error::Db)?,
+                namespace_name: row.try_get("", "namespace_name").map_err(Error::Db)?,
+                name: row.try_get("", "name").map_err(Error::Db)?,
+                expires_at: row.try_get("", "expires_at").map_err(Error::Db)?,
+            })
+        })
+        .collect()
 }
 
 /// 吊销一枚凭证。已经吊销过返回 `Ok(false)`（幂等），不存在返回 `NotFound`。

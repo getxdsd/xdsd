@@ -6,19 +6,19 @@
  * 不逐空间请求，也不展示审计中的 IP 或变更内容。
  */
 
-import { Button } from "@arco-design/web-react";
+import { Button, Message } from "@arco-design/web-react";
 import { IconCloud, IconRight } from "@arco-design/web-react/icon";
 import { useCallback, useEffect, useState } from "react";
 import { useNavigate } from "react-router";
 
-import type { AuditListResponse, AuditView, StatsView } from "#/bindings";
+import type { AuditListResponse, AuditView, DashboardSummaryResponse, StatsView } from "#/bindings";
 import NoneValue from "@/components/NoneValue";
 import UserAvatar from "@/components/UserAvatar";
 import { useNamespaces } from "@/hooks/useNamespaces";
 import { useI18n } from "@/i18n";
-import { canSystem } from "@/iam";
+import { can, canSystem } from "@/iam";
 import { API_PREFIX } from "@/infra/env";
-import { errorMessage, getJson } from "@/infra/http";
+import { errorMessage, getJson, postJson } from "@/infra/http";
 import { useRuntimeStore } from "@/stores/runtime";
 
 /** 落地页只列前几个；再多就去空间管理页 */
@@ -73,23 +73,80 @@ export default function OverviewPage() {
   const permissions = useRuntimeStore((state) => state.permissions);
   const { t } = useI18n();
   const navigate = useNavigate();
-  const { namespaces } = useNamespaces();
+  const { namespaces, error: namespacesError, refresh: refreshNamespaces } = useNamespaces();
   const canReadAudits = canSystem(permissions, "audit", "read");
+  const canReadWebhookHooks = canSystem(permissions, "webhook_hook", "read");
+  const canRetryWebhookHooks = canSystem(permissions, "webhook_hook", "write");
+  const canReadExpiringTokens =
+    namespaces?.some((item) => can(permissions, item.id, "token", "read")) ?? false;
 
   const shown = namespaces?.slice(0, VISIBLE_LIMIT) ?? null;
 
-  // 控制面一行数字：拿不到就不显示这一节，不影响落地页的其它内容
+  const [readiness, setReadiness] = useState<"checking" | "ready" | "notReady" | "unavailable">(
+    "checking",
+  );
+  const loadReadiness = useCallback(async () => {
+    setReadiness("checking");
+    try {
+      const response = await fetch("/readyz", { cache: "no-store" });
+      setReadiness(
+        response.status === 200 ? "ready" : response.status === 503 ? "notReady" : "unavailable",
+      );
+    } catch {
+      setReadiness("unavailable");
+    }
+  }, []);
+  useEffect(() => {
+    void loadReadiness();
+  }, [loadReadiness]);
+
+  // 运行指标是进程启动以来的诊断计数，不作为实时告警展示。
   const [stats, setStats] = useState<StatsView | null>(null);
+  const [statsError, setStatsError] = useState<string | null>(null);
   const loadStats = useCallback(async () => {
+    setStatsError(null);
     try {
       setStats(await getJson<StatsView>(`${API_PREFIX}/stats`));
-    } catch {
+    } catch (error) {
       setStats(null);
+      setStatsError(errorMessage(error));
     }
   }, []);
   useEffect(() => {
     void loadStats();
   }, [loadStats]);
+
+  const [dashboard, setDashboard] = useState<DashboardSummaryResponse | null>(null);
+  const [dashboardError, setDashboardError] = useState<string | null>(null);
+  const [retryingDelivery, setRetryingDelivery] = useState<string | null>(null);
+  const loadDashboard = useCallback(async () => {
+    setDashboardError(null);
+    try {
+      setDashboard(await getJson<DashboardSummaryResponse>(`${API_PREFIX}/dashboard`));
+    } catch (error) {
+      setDashboard(null);
+      setDashboardError(errorMessage(error));
+    }
+  }, []);
+  useEffect(() => {
+    void loadDashboard();
+  }, [loadDashboard]);
+
+  const retryWebhookDelivery = async (webhookId: string, deliveryId: string) => {
+    setRetryingDelivery(deliveryId);
+    try {
+      await postJson<null>(
+        `${API_PREFIX}/webhook-hooks/${webhookId}/deliveries/${deliveryId}/retry`,
+        {},
+      );
+      Message.success(t("overview.webhookFailures.retryDone"));
+      await loadDashboard();
+    } catch (error) {
+      Message.error(errorMessage(error));
+    } finally {
+      setRetryingDelivery(null);
+    }
+  };
 
   const [activity, setActivity] = useState<AuditView[] | null>(null);
   const [activityError, setActivityError] = useState<string | null>(null);
@@ -174,8 +231,7 @@ export default function OverviewPage() {
           hint: t("overview.metrics.snapshotProblemsHint", {
             forced: formatCount(stats.snapshotForced),
           }),
-          tone:
-            stats.snapshotRejected > 0 || stats.snapshotReadFailed > 0 ? "warn" : undefined,
+          tone: stats.snapshotRejected > 0 || stats.snapshotReadFailed > 0 ? "warn" : undefined,
         },
         {
           key: "snapshotAvg",
@@ -257,6 +313,18 @@ export default function OverviewPage() {
     },
     { label: t("overview.lastLoginIp"), value: user?.lastLoggedIp ?? <NoneValue /> },
   ];
+  const serviceHealthStateLabels = {
+    degraded: t("overview.serviceHealth.state.degraded"),
+    down: t("overview.serviceHealth.state.down"),
+  };
+  const deletionPhaseLabels: Record<string, string> = {
+    queued: t("overview.deletionJobs.phase.queued"),
+    marking: t("overview.deletionJobs.phase.marking"),
+    waiting_data_plane: t("overview.deletionJobs.phase.waiting_data_plane"),
+    purging_redis: t("overview.deletionJobs.phase.purging_redis"),
+    purging_db: t("overview.deletionJobs.phase.purging_db"),
+    degraded: t("overview.deletionJobs.phase.degraded"),
+  };
 
   return (
     <div className="overview-page flex flex-col gap-5">
@@ -271,50 +339,40 @@ export default function OverviewPage() {
           </h1>
           <p className="overview-hero__subtitle">{t("overview.hero.subtitle")}</p>
         </div>
-        <div aria-hidden className="overview-hero__orb">
-          <span className="overview-hero__orbit" />
-          <IconCloud />
-        </div>
-      </section>
-
-      {stats ? (
-        <section className="overview-panel overview-panel--metrics">
-          <header className="overview-panel__header">
-            <div>
-              <p className="overview-panel__eyebrow">{t("overview.metrics.eyebrow")}</p>
-              <h2>{t("overview.metrics.title")}</h2>
-            </div>
-            <span className="text-micro text-ink-3">
-              {t("overview.metrics.hint", { uptime: formatUptime(stats.uptimeSecs) })}
+        <section className="overview-hero__status" aria-label={t("overview.status.title")}>
+          <div className="overview-hero__status-heading">
+            <span>{t("overview.status.title")}</span>
+            <span className={`overview-readiness is-${readiness}`}>
+              <span aria-hidden className="overview-readiness__dot" />
+              {t(`overview.status.${readiness}`)}
             </span>
-          </header>
-          <div className="grid grid-cols-2 gap-2 px-5 py-4 sm:grid-cols-3 lg:grid-cols-5">
-            {metricTiles.map((item) => (
-              <div
-                key={item.key}
-                className="min-w-0 rounded-control border border-line-faint bg-subtle px-3 py-2"
-              >
-                <div className="text-micro text-ink-3">{item.label}</div>
-                <div
-                  className={`mt-0.5 truncate text-body font-semibold tnum ${
-                    item.tone === "danger"
-                      ? "text-danger"
-                      : item.tone === "warn"
-                        ? "text-warn"
-                        : "text-ink-1"
-                  }`}
-                  title={item.value}
-                >
-                  {item.value}
-                </div>
-                <div className="mt-0.5 truncate text-micro text-ink-3" title={item.hint}>
-                  {item.hint}
-                </div>
-              </div>
-            ))}
           </div>
+          <dl className="overview-hero__metrics">
+            <div>
+              <dt>{t("overview.status.namespaces")}</dt>
+              <dd>
+                {namespacesError
+                  ? t("overview.status.unavailable")
+                  : namespaces === null
+                    ? "—"
+                    : formatCount(namespaces.length)}
+              </dd>
+            </div>
+            <div>
+              <dt>{t("overview.status.instances")}</dt>
+              <dd>
+                {dashboardError
+                  ? t("overview.status.unavailable")
+                  : dashboard?.onlineInstances === null
+                    ? t("overview.status.unavailable")
+                    : dashboard
+                      ? formatCount(dashboard.onlineInstances)
+                      : "—"}
+              </dd>
+            </div>
+          </dl>
         </section>
-      ) : null}
+      </section>
 
       <div className="overview-grid">
         <section className="overview-panel overview-panel--spaces">
@@ -337,7 +395,18 @@ export default function OverviewPage() {
             </div>
           </header>
 
-          {shown === null ? (
+          {shown === null && namespacesError ? (
+            <div className="overview-state" role="alert">
+              <p>{namespacesError}</p>
+              <Button
+                size="small"
+                type="text"
+                onClick={() => void refreshNamespaces().catch(() => {})}
+              >
+                {t("common.retry")}
+              </Button>
+            </div>
+          ) : shown === null ? (
             <p className="overview-state">{t("common.loading")}</p>
           ) : shown.length === 0 ? (
             <div className="overview-state">
@@ -403,6 +472,281 @@ export default function OverviewPage() {
                 </div>
               ))}
             </dl>
+          </section>
+
+          <section className="overview-panel">
+            <header className="overview-panel__header">
+              <div>
+                <p className="overview-panel__eyebrow">{t("overview.serviceHealth.eyebrow")}</p>
+                <h2>{t("overview.serviceHealth.title")}</h2>
+              </div>
+            </header>
+            {dashboardError ? (
+              <div className="overview-state" role="alert">
+                <p>{dashboardError}</p>
+                <Button size="small" type="text" onClick={() => void loadDashboard()}>
+                  {t("common.retry")}
+                </Button>
+              </div>
+            ) : dashboard === null ? (
+              <p className="overview-state">{t("common.loading")}</p>
+            ) : (
+              <>
+                <div className="grid grid-cols-2 gap-2 px-5 pt-4 sm:grid-cols-4">
+                  {(["up", "degraded", "down", "unknown"] as const).map((state) => (
+                    <div
+                      key={state}
+                      className="rounded-control border border-line-faint bg-subtle px-3 py-2"
+                    >
+                      <div className="text-micro text-ink-3">
+                        {t(`overview.serviceHealth.${state}`)}
+                      </div>
+                      <div
+                        className={`mt-0.5 text-body font-semibold tnum ${
+                          state === "down"
+                            ? "text-danger"
+                            : state === "degraded"
+                              ? "text-warn"
+                              : "text-ink-1"
+                        }`}
+                      >
+                        {formatCount(dashboard.serviceHealth[state])}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+                {dashboard.serviceHealth.anomalies.length > 0 ? (
+                  <ul className="overview-error-list">
+                    {dashboard.serviceHealth.anomalies.slice(0, 5).map((item) => (
+                      <li
+                        key={`${item.namespaceId}:${item.serviceId}`}
+                        className="overview-error-item"
+                      >
+                        <button
+                          type="button"
+                          className="overview-error-code text-left hover:text-brand"
+                          onClick={() =>
+                            navigate(`/namespace/${item.namespaceId}/services/${item.serviceId}`)
+                          }
+                        >
+                          {item.serviceName}
+                          <small>
+                            {item.namespaceName} ·{" "}
+                            {serviceHealthStateLabels[item.state === "down" ? "down" : "degraded"]}·{" "}
+                            {t("overview.serviceHealth.instances", {
+                              healthy: item.healthyInstances,
+                              total: item.totalInstances,
+                            })}
+                          </small>
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                ) : dashboard.serviceHealth.total === 0 ? (
+                  <p className="overview-state">{t("overview.serviceHealth.empty")}</p>
+                ) : dashboard.serviceHealth.unknown > 0 ? (
+                  <p className="overview-state">
+                    {t("overview.serviceHealth.unknownHint", {
+                      count: dashboard.serviceHealth.unknown,
+                    })}
+                  </p>
+                ) : (
+                  <p className="overview-state">{t("overview.serviceHealth.allHealthy")}</p>
+                )}
+              </>
+            )}
+          </section>
+
+          {canReadExpiringTokens ? (
+            <section className="overview-panel">
+              <header className="overview-panel__header">
+                <div>
+                  <p className="overview-panel__eyebrow">{t("overview.expiringTokens.window")}</p>
+                  <h2>{t("overview.expiringTokens.title")}</h2>
+                </div>
+              </header>
+              {dashboardError ? (
+                <div className="overview-state" role="alert">
+                  <p>{dashboardError}</p>
+                  <Button size="small" type="text" onClick={() => void loadDashboard()}>
+                    {t("common.retry")}
+                  </Button>
+                </div>
+              ) : dashboard === null ? (
+                <p className="overview-state">{t("common.loading")}</p>
+              ) : dashboard.expiringTokens.length === 0 ? (
+                <p className="overview-state">{t("overview.expiringTokens.empty")}</p>
+              ) : (
+                <ul className="overview-error-list">
+                  {dashboard.expiringTokens.map((token) => (
+                    <li key={token.tokenId} className="overview-error-item">
+                      <button
+                        type="button"
+                        className="overview-error-code text-left hover:text-brand"
+                        onClick={() => navigate(`/namespace/${token.namespaceId}/access`)}
+                      >
+                        {token.name}
+                        <small>{token.namespaceName}</small>
+                      </button>
+                      <time
+                        className="overview-error-time tnum"
+                        dateTime={token.expiresAt}
+                        title={token.expiresAt}
+                      >
+                        {formatStamp(token.expiresAt)}
+                      </time>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </section>
+          ) : null}
+
+          <section className="overview-panel overview-panel--push-failures">
+            <header className="overview-panel__header">
+              <div>
+                <p className="overview-panel__eyebrow">{t("overview.pushFailures.window")}</p>
+                <h2>{t("overview.pushFailures.title")}</h2>
+              </div>
+            </header>
+            {dashboardError ? (
+              <div className="overview-state" role="alert">
+                <p>{dashboardError}</p>
+                <Button size="small" type="text" onClick={() => void loadDashboard()}>
+                  {t("common.retry")}
+                </Button>
+              </div>
+            ) : dashboard === null ? (
+              <p className="overview-state">{t("common.loading")}</p>
+            ) : dashboard.pushFailures.length === 0 ? (
+              <p className="overview-state">{t("overview.pushFailures.empty")}</p>
+            ) : (
+              <ul className="overview-error-list">
+                {dashboard.pushFailures.slice(0, 5).map((item) => (
+                  <li key={`${item.namespaceId}:${item.version}`} className="overview-error-item">
+                    <button
+                      type="button"
+                      className="overview-error-code text-left hover:text-brand"
+                      onClick={() => navigate(`/namespace/${item.namespaceId}/activity`)}
+                    >
+                      {item.namespaceName}
+                      <small>
+                        {t("overview.pushFailures.version", { version: item.version })} ·{" "}
+                        {t("overview.pushFailures.nacks", { count: item.nackCount })}
+                      </small>
+                    </button>
+                    <time
+                      className="overview-error-time tnum"
+                      dateTime={item.updatedAt}
+                      title={item.updatedAt}
+                    >
+                      {formatStamp(item.updatedAt)}
+                    </time>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
+
+          {canReadWebhookHooks ? (
+            <section className="overview-panel">
+              <header className="overview-panel__header">
+                <div>
+                  <p className="overview-panel__eyebrow">{t("overview.webhookFailures.window")}</p>
+                  <h2>{t("overview.webhookFailures.title")}</h2>
+                </div>
+              </header>
+              {dashboardError ? (
+                <div className="overview-state" role="alert">
+                  <p>{dashboardError}</p>
+                  <Button size="small" type="text" onClick={() => void loadDashboard()}>
+                    {t("common.retry")}
+                  </Button>
+                </div>
+              ) : dashboard === null ? (
+                <p className="overview-state">{t("common.loading")}</p>
+              ) : dashboard.webhookFailures.length === 0 ? (
+                <p className="overview-state">{t("overview.webhookFailures.empty")}</p>
+              ) : (
+                <ul className="overview-error-list">
+                  {dashboard.webhookFailures.slice(0, 5).map((item) => (
+                    <li key={item.deliveryId} className="overview-error-item">
+                      <span className="overview-error-code">
+                        {item.webhookName} · {item.event}
+                        <small>
+                          {t("overview.webhookFailures.attempts", { count: item.attempts })}
+                          {item.httpCode === null ? "" : ` · HTTP ${item.httpCode}`}
+                        </small>
+                      </span>
+                      <span className="flex items-center gap-2">
+                        <time
+                          className="overview-error-time tnum"
+                          dateTime={item.createdAt}
+                          title={item.createdAt}
+                        >
+                          {formatStamp(item.createdAt)}
+                        </time>
+                        {canRetryWebhookHooks ? (
+                          <Button
+                            size="mini"
+                            type="text"
+                            loading={retryingDelivery === item.deliveryId}
+                            disabled={retryingDelivery !== null}
+                            onClick={() =>
+                              void retryWebhookDelivery(item.webhookId, item.deliveryId)
+                            }
+                          >
+                            {t("overview.webhookFailures.retry")}
+                          </Button>
+                        ) : null}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </section>
+          ) : null}
+
+          <section className="overview-panel">
+            <header className="overview-panel__header">
+              <div>
+                <p className="overview-panel__eyebrow">{t("overview.deletionJobs.eyebrow")}</p>
+                <h2>{t("overview.deletionJobs.title")}</h2>
+              </div>
+              <Button size="small" type="text" onClick={() => navigate("/namespaces")}>
+                {t("overview.deletionJobs.open")}
+              </Button>
+            </header>
+            {dashboardError ? (
+              <div className="overview-state" role="alert">
+                <p>{dashboardError}</p>
+                <Button size="small" type="text" onClick={() => void loadDashboard()}>
+                  {t("common.retry")}
+                </Button>
+              </div>
+            ) : dashboard === null ? (
+              <p className="overview-state">{t("common.loading")}</p>
+            ) : dashboard.deletionJobs.length === 0 ? (
+              <p className="overview-state">{t("overview.deletionJobs.empty")}</p>
+            ) : (
+              <ul className="overview-error-list">
+                {dashboard.deletionJobs.map((job) => (
+                  <li key={job.jobId} className="overview-error-item">
+                    <span className="overview-error-code">
+                      {job.namespaceName}
+                      <small>{deletionPhaseLabels[job.phase] ?? job.phase}</small>
+                    </span>
+                    <time
+                      className="overview-error-time tnum"
+                      dateTime={job.updatedAt}
+                      title={job.startedAt}
+                    >
+                      {formatStamp(job.updatedAt)}
+                    </time>
+                  </li>
+                ))}
+              </ul>
+            )}
           </section>
 
           {stats && stats.errors.length > 0 ? (
@@ -486,6 +830,58 @@ export default function OverviewPage() {
           )}
         </section>
       ) : null}
+
+      <details className="overview-panel overview-panel--metrics">
+        <summary className="overview-panel__header overview-metrics-summary">
+          <div>
+            <p className="overview-panel__eyebrow">{t("overview.metrics.eyebrow")}</p>
+            <h2>{t("overview.metrics.title")}</h2>
+          </div>
+          <span className="text-micro text-ink-3">
+            {stats
+              ? t("overview.metrics.hint", { uptime: formatUptime(stats.uptimeSecs) })
+              : statsError
+                ? t("overview.metrics.unavailable")
+                : t("common.loading")}
+          </span>
+        </summary>
+        {stats ? (
+          <div className="grid grid-cols-2 gap-2 px-5 py-4 sm:grid-cols-3 lg:grid-cols-5">
+            {metricTiles.map((item) => (
+              <div
+                key={item.key}
+                className="min-w-0 rounded-control border border-line-faint bg-subtle px-3 py-2"
+              >
+                <div className="text-micro text-ink-3">{item.label}</div>
+                <div
+                  className={`mt-0.5 truncate text-body font-semibold tnum ${
+                    item.tone === "danger"
+                      ? "text-danger"
+                      : item.tone === "warn"
+                        ? "text-warn"
+                        : "text-ink-1"
+                  }`}
+                  title={item.value}
+                >
+                  {item.value}
+                </div>
+                <div className="mt-0.5 truncate text-micro text-ink-3" title={item.hint}>
+                  {item.hint}
+                </div>
+              </div>
+            ))}
+          </div>
+        ) : statsError ? (
+          <div className="overview-state" role="alert">
+            <p>{statsError}</p>
+            <Button size="small" type="text" onClick={() => void loadStats()}>
+              {t("common.retry")}
+            </Button>
+          </div>
+        ) : (
+          <p className="overview-state">{t("common.loading")}</p>
+        )}
+      </details>
     </div>
   );
 }

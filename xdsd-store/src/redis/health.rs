@@ -24,6 +24,14 @@ pub struct Sample<'a> {
     pub healthy: bool,
 }
 
+/// 跨空间、跨服务定位一条健康探测结果的键。
+#[derive(Debug, Clone, Copy)]
+pub struct HealthKey<'a> {
+    pub namespace_id: &'a str,
+    pub service: &'a str,
+    pub runtime_id: &'a str,
+}
+
 /// 批量写结果。一轮探测几百上千条，逐条 SET 就是几百次往返，用管道合成一次。
 pub async fn record_many(
     conn: &mut ConnectionManager,
@@ -81,5 +89,38 @@ pub async fn read_many(
         .iter()
         .zip(values)
         .filter_map(|(id, value)| value.map(|raw| (id.clone(), raw == "1")))
+        .collect())
+}
+
+/// 一次 Redis 往返读取多个服务的探测结果。
+pub async fn read_many_scoped(
+    conn: &mut ConnectionManager,
+    health_keys: &[HealthKey<'_>],
+) -> redis::RedisResult<HashMap<(String, String, String), bool>> {
+    if health_keys.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let mut pipe = redis::pipe();
+    for key in health_keys {
+        pipe.cmd("GET")
+            .arg(keys::health(key.namespace_id, key.service, key.runtime_id));
+    }
+    let values: Vec<Option<String>> = pipe.query_async(conn).await?;
+
+    Ok(health_keys
+        .iter()
+        .zip(values)
+        .filter_map(|(key, value)| {
+            value.map(|raw| {
+                (
+                    (
+                        key.namespace_id.to_owned(),
+                        key.service.to_owned(),
+                        key.runtime_id.to_owned(),
+                    ),
+                    raw == "1",
+                )
+            })
+        })
         .collect())
 }

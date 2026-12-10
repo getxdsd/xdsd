@@ -1421,6 +1421,72 @@ pub struct CreatePolicyRequest {
     pub source: String,
 }
 
+/// `POST /api/v1/namespaces/{ns}/policies/{id}/preview`：只读发布预演。
+#[derive(Debug, Deserialize, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, export_to = "bindings.ts")]
+pub struct PreviewPolicyRequest {
+    /// 尚未保存的候选草稿
+    pub source: String,
+}
+
+/// 一个 xDS 资源的预演差异。
+#[derive(Debug, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, export_to = "bindings.ts")]
+pub struct PolicyResourceChange {
+    pub resource_type: String,
+    pub name: String,
+    #[ts(type = "'added' | 'removed' | 'changed'")]
+    pub kind: String,
+}
+
+/// 预演中实际生效的策略字段及其来源。
+#[derive(Debug, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, export_to = "bindings.ts")]
+pub struct PolicyPreviewField {
+    pub service_name: String,
+    pub field: String,
+    #[ts(type = "unknown")]
+    pub value: serde_json::Value,
+    pub policy_id: String,
+    pub policy_name: String,
+    pub from_draft: bool,
+}
+
+/// 资源构建过程中的数据质量摘要。
+#[derive(Debug, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, export_to = "bindings.ts")]
+pub struct PolicyBuildReport {
+    pub invalid_endpoints: usize,
+    pub duplicate_endpoints: usize,
+    pub tag_variants_truncated: usize,
+    pub name_collisions: usize,
+    pub ignored_policy_fields: usize,
+    pub services_with_policy: usize,
+}
+
+/// `POST /api/v1/namespaces/{ns}/policies/{id}/preview`
+#[derive(Debug, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, export_to = "bindings.ts")]
+pub struct PolicyPreviewResponse {
+    pub valid: bool,
+    pub errors: Vec<String>,
+    pub targets: Vec<PolicyTargetView>,
+    pub targets_total: usize,
+    pub targets_truncated: bool,
+    pub effective_fields_total: usize,
+    pub effective_fields_truncated: bool,
+    pub effective_fields: Vec<PolicyPreviewField>,
+    pub total_changes: usize,
+    pub changes_truncated: bool,
+    pub changes: Vec<PolicyResourceChange>,
+    pub build_report: PolicyBuildReport,
+}
+
 /// `PUT /api/v1/namespaces/{ns}/policies/{id}/draft`：保存草稿。
 #[derive(Debug, Deserialize, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -1559,6 +1625,39 @@ pub struct AuditListResponse {
     pub audits: Vec<AuditView>,
     /// 还有更多。取最后一条的 `(createdAt, id)` 作为下一页的 `before` / `beforeId`
     pub has_more: bool,
+}
+
+/// `GET /api/v1/namespaces/{ns}/timeline`：跨现有数据源的空间级只读时间线。
+#[derive(Debug, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, export_to = "bindings.ts")]
+pub struct TimelineResponse {
+    pub events: Vec<TimelineEventView>,
+    pub has_more: bool,
+    /// 不透明游标，包含稳定排序所需的时间、来源优先级与来源记录 id。
+    pub next_cursor: Option<String>,
+}
+
+/// 时间线统一事件。`time_precision = "day"` 表示来源只有 UTC 日期精度。
+#[derive(Debug, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, export_to = "bindings.ts")]
+pub struct TimelineEventView {
+    pub id: String,
+    /// `audit` / `instance` / `push` / `availability` / `webhook`
+    pub source: String,
+    pub event_type: String,
+    pub occurred_at: String,
+    pub time_precision: String,
+    pub actor: Option<String>,
+    pub service_id: Option<String>,
+    pub service_name: Option<String>,
+    pub resource_type: Option<String>,
+    pub resource_key: Option<String>,
+    pub version: Option<i64>,
+    pub status: Option<String>,
+    #[ts(type = "Record<string, unknown>")]
+    pub details: serde_json::Value,
 }
 
 /// 注册表里的一个存活实例。
@@ -1709,6 +1808,125 @@ pub struct AvailabilityListResponse {
 #[ts(export, export_to = "bindings.ts")]
 pub struct PushResultListResponse {
     pub results: Vec<PushResultView>,
+}
+
+/// `GET /api/v1/namespaces/{ns}/services/{id}/push-results`：
+/// 该服务参与过的类型级响应回执。
+#[derive(Debug, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, export_to = "bindings.ts")]
+pub struct ServicePushResultListResponse {
+    pub results: Vec<ServicePushResultView>,
+}
+
+/// 一个服务在一次类型级 xDS 响应中的参与记录。
+#[derive(Debug, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, export_to = "bindings.ts")]
+pub struct ServicePushResultView {
+    pub service_id: String,
+    /// xDS `version_info`，整份空间快照共用。
+    pub version: i64,
+    pub type_url: String,
+    /// 计数是整份类型级响应的回执，不是该服务独立的 ACK。
+    pub ack_count: i64,
+    /// NACK 拒绝的是整份响应，不能据此认定该服务有问题。
+    pub nack_count: i64,
+    pub nack_summary: Vec<NackSummaryView>,
+    pub updated_at: String,
+}
+
+/// 首页工作台的跨空间运维摘要。
+#[derive(Debug, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, export_to = "bindings.ts")]
+pub struct DashboardSummaryResponse {
+    /// 注册表不可用或任一可见空间读取失败时为 `None`。
+    pub online_instances: Option<u64>,
+    pub service_health: DashboardServiceHealthSummary,
+    pub expiring_tokens: Vec<DashboardExpiringTokenView>,
+    pub push_failures: Vec<DashboardPushFailureView>,
+    pub webhook_failures: Vec<DashboardWebhookFailureView>,
+    pub deletion_jobs: Vec<DashboardDeletionJobView>,
+}
+
+/// 调用者可读空间内服务的当前健康分档。
+#[derive(Debug, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, export_to = "bindings.ts")]
+pub struct DashboardServiceHealthSummary {
+    pub total: u64,
+    pub up: u64,
+    pub degraded: u64,
+    pub down: u64,
+    pub unknown: u64,
+    pub anomalies: Vec<DashboardServiceHealthView>,
+}
+
+/// 需要关注的服务，按严重程度排序。
+#[derive(Debug, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, export_to = "bindings.ts")]
+pub struct DashboardServiceHealthView {
+    pub namespace_id: String,
+    pub namespace_name: String,
+    pub service_id: String,
+    pub service_name: String,
+    pub state: String,
+    pub healthy_instances: u64,
+    pub total_instances: u64,
+}
+
+/// 调用者可见、即将过期的数据面令牌。
+#[derive(Debug, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, export_to = "bindings.ts")]
+pub struct DashboardExpiringTokenView {
+    pub token_id: String,
+    pub namespace_id: String,
+    pub namespace_name: String,
+    pub name: String,
+    pub expires_at: String,
+}
+
+/// 调用者可读空间内的近期 NACK 汇总。
+#[derive(Debug, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, export_to = "bindings.ts")]
+pub struct DashboardPushFailureView {
+    pub namespace_id: String,
+    pub namespace_name: String,
+    pub version: i64,
+    /// 该版本的累计次数；详情是最新一次 NACK 摘要。
+    pub nack_count: i64,
+    pub updated_at: String,
+}
+
+/// 系统级 Webhook 管理员可见的终态投递失败。
+#[derive(Debug, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, export_to = "bindings.ts")]
+pub struct DashboardWebhookFailureView {
+    pub delivery_id: String,
+    pub webhook_id: String,
+    pub webhook_name: String,
+    pub event: String,
+    pub attempts: u32,
+    pub http_code: Option<i32>,
+    pub created_at: String,
+}
+
+/// 调用者可见的近期进行中或降级删除作业。
+#[derive(Debug, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export, export_to = "bindings.ts")]
+pub struct DashboardDeletionJobView {
+    pub job_id: String,
+    pub namespace_id: String,
+    pub namespace_name: String,
+    pub phase: String,
+    pub started_at: String,
+    pub updated_at: String,
 }
 
 /// 一个版本的推送结果。

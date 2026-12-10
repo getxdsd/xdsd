@@ -8,6 +8,8 @@
 //!   对没有权限的人不该有这个信息。
 //! - **没在表里的路由不判权限**：探针、登出、会话查询只要有有效凭据就够。
 //!   新加业务路由必须同时在 [`RULES`] 里登记，否则等于没有权限校验。
+//!   唯一的业务例外是 `/api/v1/dashboard`：它在 handler 内按每个空间的
+//!   `instance:read` 权限过滤聚合结果，不能用单一的系统级规则表达。
 //! - **公开路由根本不过这一层**（登录/换令牌、头像读取、`/settings/public`）：它们挂在
 //!   不经过鉴权中间件的路由组里，所以不需要（也不该）在 [`RULES`] 里登记。
 //! - **CLI 通道凭据按系统级管理员处理**：它不是某个人，是控制面自己签发给本机的
@@ -392,6 +394,20 @@ pub const RULES: &[Rule] = &[
     },
     Rule {
         method: Method::GET,
+        path: "/api/v1/namespaces/{ns}/services/{id}/push-results",
+        obj: "instance",
+        scope: Some("ns"),
+        act: Some("read"),
+    },
+    Rule {
+        method: Method::GET,
+        path: "/api/v1/namespaces/{ns}/timeline",
+        obj: "instance",
+        scope: Some("ns"),
+        act: Some("read"),
+    },
+    Rule {
+        method: Method::GET,
         path: "/api/v1/namespaces/{ns}/members",
         obj: "member",
         scope: Some("ns"),
@@ -598,6 +614,14 @@ pub const RULES: &[Rule] = &[
         obj: "policy",
         scope: Some("ns"),
         act: None,
+    },
+    Rule {
+        method: Method::POST,
+        path: "/api/v1/namespaces/{ns}/policies/{id}/preview",
+        obj: "policy",
+        scope: Some("ns"),
+        // 预演只读：不落库、不推送，与 configs/preview 同一口径
+        act: Some("read"),
     },
     Rule {
         method: Method::POST,
@@ -889,6 +913,8 @@ mod tests {
             (Method::PUT, "/api/v1/auth/settings/{key}"),
             (Method::DELETE, "/api/v1/auth/settings/{key}"),
             (Method::GET, "/api/v1/namespaces"),
+            // 首页汇总在 handler 内按每个空间的权限过滤，见模块文档
+            (Method::GET, "/api/v1/dashboard"),
         ];
         let business = [
             (Method::GET, "/api/v1/auth/cli"),
@@ -975,6 +1001,10 @@ mod tests {
             ),
             (
                 Method::POST,
+                "/api/v1/namespaces/{ns}/policies/{id}/preview",
+            ),
+            (
+                Method::POST,
                 "/api/v1/namespaces/{ns}/policies/{id}/publish",
             ),
             (
@@ -996,6 +1026,11 @@ mod tests {
                 Method::GET,
                 "/api/v1/namespaces/{ns}/services/{id}/effective",
             ),
+            (
+                Method::GET,
+                "/api/v1/namespaces/{ns}/services/{id}/push-results",
+            ),
+            (Method::GET, "/api/v1/namespaces/{ns}/timeline"),
         ];
         for (method, path) in open {
             assert!(

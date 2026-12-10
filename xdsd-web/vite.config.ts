@@ -35,6 +35,7 @@ export default defineConfig({
     proxy: {
       // `changeOrigin: false` 保留浏览器原来的 Host，服务端的同源校验才对得上
       "/api": { target: MANAGE_TARGET, changeOrigin: false, ws: true },
+      "/readyz": { target: MANAGE_TARGET, changeOrigin: false },
     },
   },
 

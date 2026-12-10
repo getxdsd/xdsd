@@ -71,7 +71,7 @@ impl MigrationTrait for Migration {
                     payload         jsonb       NOT NULL,
                     status          text        NOT NULL DEFAULT 'pending',
                     attempts        int         NOT NULL DEFAULT 0,
-                    -- 下次可被投递任务领取的时间；失败退避时前移
+                    -- 下次可被投递任务领取的时间；失败退避或领取租约时前移
                     next_attempt_at timestamptz NOT NULL DEFAULT now(),
                     occurrences     int         NOT NULL DEFAULT 1,
                     window_secs     int         NOT NULL,
@@ -85,6 +85,7 @@ impl MigrationTrait for Migration {
                     http_code       int,
                     created_at      timestamptz NOT NULL DEFAULT now(),
                     delivered_at    timestamptz,
+                    result_at       timestamptz,
                     CONSTRAINT webhook_deliveries_status_chk
                         CHECK (status IN ('pending', 'delivered', 'failed')),
                     CONSTRAINT webhook_deliveries_event_chk
@@ -113,12 +114,56 @@ impl MigrationTrait for Migration {
                     ON "xdsd"."webhook_deliveries" ("created_at")
                     WHERE "status" <> 'pending';
 
+                -- 时间线按空间上下文与终态结果时间筛选；只保存投递尝试实际产生结果的时间
+                CREATE INDEX "webhook_deliveries_namespace_result_idx"
+                    ON "xdsd"."webhook_deliveries"
+                       (("context"->>'namespace_id'),
+                        COALESCE("result_at", "delivered_at") DESC, "id" DESC)
+                    WHERE "status" IN ('delivered', 'failed');
+
+                -- 时间线按空间和时间读取实例历史及服务日汇总
+                CREATE INDEX "instance_events_namespace_time_idx"
+                    ON "xdsd"."instance_events" ("namespace_id", "created_at" DESC, "id" DESC);
+                CREATE INDEX "service_daily_namespace_day_idx"
+                    ON "xdsd"."service_daily" ("namespace_id", "day" DESC, "service_id");
+
+                CREATE TABLE "xdsd"."push_service_results" (
+                    namespace_id uuid        NOT NULL,
+                    version      bigint      NOT NULL,
+                    type_url     text        NOT NULL,
+                    service_id   uuid        NOT NULL,
+                    ack_count    bigint      NOT NULL DEFAULT 0,
+                    nack_count   bigint      NOT NULL DEFAULT 0,
+                    nack_summary jsonb,
+                    created_at   timestamptz NOT NULL DEFAULT now(),
+                    updated_at   timestamptz NOT NULL DEFAULT now(),
+                    CONSTRAINT push_service_results_pkey
+                        PRIMARY KEY (namespace_id, version, type_url, service_id),
+                    CONSTRAINT push_service_results_parent_fkey
+                        FOREIGN KEY (namespace_id, version)
+                        REFERENCES "xdsd"."push_results" (namespace_id, version)
+                        ON DELETE CASCADE,
+                    CONSTRAINT push_service_results_counts_chk
+                        CHECK (ack_count >= 0 AND nack_count >= 0),
+                    CONSTRAINT push_service_results_type_url_chk
+                        CHECK (length(type_url) BETWEEN 1 AND 512)
+                );
+
+                CREATE INDEX "push_service_results_service_updated_idx"
+                    ON "xdsd"."push_service_results"
+                       (namespace_id, service_id, updated_at DESC);
+
+                COMMENT ON TABLE "xdsd"."push_service_results"
+                    IS '按服务记录其参与的 xDS type_url 响应回执；NACK 仍是整份响应级别';
+
                 COMMENT ON TABLE "xdsd"."webhook_deliveries"
                     IS 'Webhook 投递队列（outbox）：先落库再异步投递，对端慢不拖管理写路径';
                 COMMENT ON COLUMN "xdsd"."webhook_deliveries"."occurrences"
                     IS '冷却窗口内累计的事件次数（含首次）；投递体原样带出';
                 COMMENT ON COLUMN "xdsd"."webhook_deliveries"."window_secs"
                     IS '入队时的冷却窗口长度（秒），投递体带出供接收方判断';
+                COMMENT ON COLUMN "xdsd"."webhook_deliveries"."result_at"
+                    IS '最近一次投递尝试产生当前结果的时刻；历史记录保持 NULL，避免伪造结果时间';
 
                 -- 鉴权矩阵：webhook hook 是系统级治理对象，只给 admin
                 INSERT INTO "xdsd"."casbin_rule" ("ptype", "v0", "v1", "v2", "v3")
@@ -135,6 +180,9 @@ impl MigrationTrait for Migration {
             .get_connection()
             .execute_unprepared(
                 r#"
+                DROP INDEX IF EXISTS "xdsd"."instance_events_namespace_time_idx";
+                DROP INDEX IF EXISTS "xdsd"."service_daily_namespace_day_idx";
+                DROP TABLE IF EXISTS "xdsd"."push_service_results";
                 DROP TABLE IF EXISTS "xdsd"."webhook_deliveries";
                 DROP TABLE IF EXISTS "xdsd"."webhooks";
                 DELETE FROM "xdsd"."casbin_rule"

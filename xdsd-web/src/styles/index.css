@@ -63,6 +63,15 @@
   box-shadow: none;
 }
 
+.app-header__nav-toggle {
+  display: none;
+  color: var(--sidebar-muted);
+}
+
+.app-sider__backdrop {
+  display: none;
+}
+
 .app-sider .arco-menu .arco-menu-item {
   color: var(--sidebar-muted);
 }
@@ -299,8 +308,42 @@
     padding-inline: 16px;
   }
 
+  .app-header__nav-toggle {
+    display: inline-flex;
+    flex: 0 0 auto;
+  }
+
   .app-header__identity {
     gap: 12px;
+  }
+
+  .app-sider {
+    display: none;
+  }
+
+  .app-sider.app-sider--open {
+    position: fixed;
+    z-index: 31;
+    /* 与 arco-overrides.css 里 .app-header 的高度保持一致 */
+    top: 64px;
+    bottom: 0;
+    left: 0;
+    display: block;
+    width: min(280px, calc(100vw - 48px)) !important;
+    height: auto;
+    overflow: hidden;
+    box-shadow: 12px 0 32px rgb(16 24 40 / 20%);
+  }
+
+  .app-sider__backdrop {
+    position: fixed;
+    z-index: 30;
+    inset: 64px 0 0;
+    display: block;
+    width: 100%;
+    border: 0;
+    background: rgb(16 24 40 / 42%);
+    cursor: default;
   }
 
   .app-header__caption,
@@ -894,7 +937,7 @@
 
 @media (min-width: 1100px) {
   .overview-hero {
-    grid-template-columns: minmax(260px, 0.8fr) minmax(0, 1.2fr);
+    grid-template-columns: minmax(260px, 0.8fr) minmax(240px, 0.8fr);
     padding: 28px 30px;
   }
 
@@ -902,6 +945,51 @@
     grid-template-columns: minmax(0, 1.5fr) minmax(280px, 0.82fr);
     align-items: start;
   }
+}
+
+.overview-readiness {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--hero-muted);
+  font-size: var(--text-micro);
+  font-weight: 500;
+}
+
+.overview-readiness.is-ready {
+  color: var(--sidebar-accent);
+}
+
+.overview-readiness.is-notReady,
+.overview-readiness.is-unavailable {
+  color: var(--hero-danger);
+}
+
+.overview-readiness__dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.overview-metrics-summary {
+  cursor: pointer;
+  list-style: none;
+}
+
+.overview-metrics-summary::-webkit-details-marker {
+  display: none;
+}
+
+.overview-metrics-summary::after {
+  color: var(--text-3);
+  content: "+";
+  font-size: 18px;
+  line-height: 1;
+}
+
+.overview-panel--metrics[open] .overview-metrics-summary::after {
+  content: "-";
 }
 
 html,

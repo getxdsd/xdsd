@@ -14,8 +14,10 @@ publish = false
 
 [dependencies]
 axum = { version = "0.8", features = ["ws"] }
+chrono = { version = "0.4", features = ["clock"] }
 tower-http = { version = "0.6", features = ["catch-panic"] }
 envoy-types = { workspace = true }
+prost = { workspace = true }
 # gRPC 鉴权图层的 Service 签名要写出 `http::Request<Body>`，绕不开这个类型
 http = "1"
 prometheus-client = { version = "0.26", features = ["test-util"] }
@@ -55,4 +57,3 @@ tower = { version = "0.5", features = ["util"] }
 # 全链路用例：SDK 对着进程内的真 gRPC 面跑注册与配置
 xdsd = { path = "../xdsd-rust" }
 # 审计列表要求显式时间窗口，用例里按当前时间造 RFC3339 边界（不打补丁、不硬编码日期）
-chrono = { version = "0.4", features = ["clock"] }

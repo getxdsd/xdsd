@@ -23,21 +23,24 @@ import {
 } from "@arco-design/web-react";
 import {
   IconDelete,
+  IconEye,
   IconHistory,
   IconPlus,
   IconRefresh,
   IconSearch,
   IconSend,
 } from "@arco-design/web-react/icon";
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { useParams } from "react-router";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useParams, useSearchParams } from "react-router";
 
 import type {
   CreatePolicyRequest,
   PolicyListResponse,
+  PolicyPreviewResponse,
   PolicyVersionListResponse,
   PolicyVersionSummary,
   PolicyView,
+  PreviewPolicyRequest,
   SavePolicyDraftRequest,
 } from "#/bindings";
 import { YamlField } from "@/components/CodeEditor";
@@ -84,6 +87,8 @@ function versionAction(action: string): VersionAction {
 
 export default function PoliciesPage() {
   const { nsId = "" } = useParams();
+  const [searchParams] = useSearchParams();
+  const focusId = searchParams.get("focusId");
   const { t } = useI18n();
   const permissions = useRuntimeStore((state) => state.permissions);
   const canWrite = can(permissions, nsId, "policy", "write");
@@ -94,6 +99,8 @@ export default function PoliciesPage() {
 
   const [editing, setEditing] = useState<PolicyView | "new" | null>(null);
   const [saving, setSaving] = useState(false);
+  const [previewing, setPreviewing] = useState(false);
+  const [preview, setPreview] = useState<PolicyPreviewResponse | null>(null);
   const [form] = Form.useForm<{ name: string; source: string }>();
   // 模板区要判断「用户是否已经改过内容」，所以必须拿实时值而不是渲染时的快照
   const sourceDraft = Form.useWatch("source", form) ?? "";
@@ -101,6 +108,7 @@ export default function PoliciesPage() {
   const [historyOf, setHistoryOf] = useState<PolicyView | null>(null);
   const [versions, setVersions] = useState<PolicyVersionSummary[] | null>(null);
   const [historyError, setHistoryError] = useState<string | null>(null);
+  const focusedId = useRef<string | null>(null);
 
   const load = useCallback(async () => {
     setError(null);
@@ -121,6 +129,7 @@ export default function PoliciesPage() {
 
   const openEditor = (target: PolicyView | "new") => {
     setEditing(target);
+    setPreview(null);
     form.setFieldsValue(
       target === "new"
         ? // 原来这里写的是 `type: all_in_namespace`，而合法取值只有 all——新建后直接保存
@@ -128,6 +137,28 @@ export default function PoliciesPage() {
           { name: "", source: POLICY_TEMPLATES[0]?.source ?? "match:\n  type: all\n" }
         : { name: target.name, source: target.draftSource },
     );
+  };
+
+  const runPreview = async () => {
+    if (!editing || editing === "new") return;
+    const source = form.getFieldValue("source") ?? "";
+    if (!source.trim()) {
+      Message.error(t("policies.source.required"));
+      return;
+    }
+    setPreviewing(true);
+    setPreview(null);
+    try {
+      const payload = await postJson<PolicyPreviewResponse>(
+        `${API_PREFIX}/namespaces/${nsId}/policies/${editing.id}/preview`,
+        { source } satisfies PreviewPolicyRequest,
+      );
+      setPreview(payload);
+    } catch (err) {
+      Message.error(errorMessage(err));
+    } finally {
+      setPreviewing(false);
+    }
   };
 
   /** 保存草稿：只改草稿，不动发布态 */
@@ -224,6 +255,14 @@ export default function PoliciesPage() {
     },
     [nsId],
   );
+
+  useEffect(() => {
+    if (!focusId || !policies || focusedId.current === focusId) return;
+    const policy = policies.find((item) => item.id === focusId);
+    if (!policy) return;
+    focusedId.current = focusId;
+    void openHistory(policy);
+  }, [focusId, openHistory, policies]);
 
   const rollback = (version: number) => {
     if (!historyOf) return;
@@ -477,17 +516,36 @@ export default function PoliciesPage() {
         unmountOnExit
         onCancel={() => setEditing(null)}
         footer={
-          <div className="flex justify-end gap-2">
-            <Button onClick={() => setEditing(null)} disabled={saving}>
-              {t("common.cancel")}
-            </Button>
-            <Button type="primary" loading={saving} onClick={saveDraft}>
-              {t("policies.draft.save")}
-            </Button>
+          <div className="flex justify-between gap-2">
+            {editing && editing !== "new" ? (
+              <Button
+                icon={<IconEye />}
+                loading={previewing}
+                disabled={!canWrite || saving}
+                onClick={() => void runPreview()}
+              >
+                {t("policies.preview")}
+              </Button>
+            ) : (
+              <span />
+            )}
+            <div className="flex gap-2">
+              <Button onClick={() => setEditing(null)} disabled={saving}>
+                {t("common.cancel")}
+              </Button>
+              <Button type="primary" loading={saving} onClick={saveDraft}>
+                {t("policies.draft.save")}
+              </Button>
+            </div>
           </div>
         }
       >
-        <Form form={form} layout="vertical">
+        <Form
+          form={form}
+          layout="vertical"
+          // 内容一改，上一轮预演结论就不再对应当前草稿
+          onValuesChange={() => setPreview(null)}
+        >
           <Form.Item
             label={t("policies.col.name")}
             field="name"
@@ -513,6 +571,110 @@ export default function PoliciesPage() {
             <YamlField height="360px" />
           </Form.Item>
         </Form>
+        {preview ? (
+          <section
+            aria-live="polite"
+            className={`mt-4 rounded-panel border p-4 ${
+              preview.valid ? "border-line bg-subtle" : "border-danger/30 bg-danger-soft"
+            }`}
+          >
+            <h3 className="text-meta font-semibold text-ink-1">
+              {preview.valid ? t("policies.preview.valid") : t("policies.preview.invalid")}
+            </h3>
+            {preview.errors.length ? (
+              <ul className="mt-2 list-disc pl-5 text-meta text-danger">
+                {preview.errors.map((message) => (
+                  <li key={message}>{message}</li>
+                ))}
+              </ul>
+            ) : (
+              <>
+                <p className="mt-1 text-meta text-ink-2">
+                  {t("policies.preview.summary", {
+                    targets: preview.targetsTotal,
+                    changes: preview.totalChanges,
+                  })}
+                  {preview.changesTruncated ? ` · ${t("policies.preview.truncated")}` : ""}
+                </p>
+                <p className="mt-2 text-micro text-ink-3">
+                  {t("policies.preview.buildReport", {
+                    invalidEndpoints: preview.buildReport.invalidEndpoints,
+                    duplicateEndpoints: preview.buildReport.duplicateEndpoints,
+                    ignoredFields: preview.buildReport.ignoredPolicyFields,
+                    truncatedTags: preview.buildReport.tagVariantsTruncated,
+                    nameCollisions: preview.buildReport.nameCollisions,
+                  })}
+                </p>
+                {preview.targets.length ? (
+                  <div className="mt-3">
+                    <h4 className="text-micro font-medium text-ink-2">
+                      {t("policies.preview.targets", { count: preview.targetsTotal })}
+                      {preview.targetsTruncated ? ` · ${t("policies.preview.truncated")}` : ""}
+                    </h4>
+                    <ul className="mt-1 flex flex-wrap gap-1">
+                      {preview.targets.map((target) => (
+                        <li
+                          key={target.serviceId}
+                          className="rounded-tag bg-panel px-2 py-0.5 text-micro text-ink-2"
+                        >
+                          {target.serviceName} · {target.matchedBy}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                ) : null}
+                {preview.effectiveFields.length ? (
+                  <div className="mt-3">
+                    <h4 className="text-micro font-medium text-ink-2">
+                      {t("policies.preview.effectiveFields", {
+                        count: preview.effectiveFieldsTotal,
+                      })}
+                      {preview.effectiveFieldsTruncated
+                        ? ` · ${t("policies.preview.truncated")}`
+                        : ""}
+                    </h4>
+                    <ul className="mt-1 max-h-48 divide-y divide-line-faint overflow-auto rounded-panel border border-line bg-panel">
+                      {preview.effectiveFields.map((field) => (
+                        <li
+                          key={`${field.serviceName}:${field.field}`}
+                          className="flex flex-wrap items-baseline gap-x-2 gap-y-1 px-3 py-1.5 text-micro"
+                        >
+                          <span className="text-ink-3">{field.serviceName}</span>
+                          <code className="text-ink-1">{field.field}</code>
+                          <code className="text-ink-2">{JSON.stringify(field.value)}</code>
+                          <span className="text-ink-3">
+                            {t("policies.preview.fieldSource", {
+                              policy: field.policyName,
+                              source: field.fromDraft
+                                ? t("policies.preview.candidate")
+                                : t("policies.preview.published"),
+                            })}
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                ) : null}
+                {preview.changes.length ? (
+                  <ul className="mt-3 max-h-48 divide-y divide-line-faint overflow-auto rounded-panel border border-line bg-panel">
+                    {preview.changes.map((change) => (
+                      <li
+                        key={`${change.resourceType}:${change.name}`}
+                        className="flex items-center gap-2 px-3 py-1.5 text-micro"
+                      >
+                        <span className="w-16 shrink-0 text-ink-3">
+                          {t(`policies.preview.change.${change.kind}`)}
+                        </span>
+                        <span className="shrink-0 text-ink-3">{change.resourceType}</span>
+                        <code className="truncate text-ink-1">{change.name}</code>
+                      </li>
+                    ))}
+                  </ul>
+                ) : null}
+              </>
+            )}
+          </section>
+        ) : null}
       </Drawer>
 
       {/* 版本历史 */}

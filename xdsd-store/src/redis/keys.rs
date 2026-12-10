@@ -7,6 +7,7 @@
 //! | `xdsd:{ns}:services` | SET | 该空间下有实例的服务名 | 7 天，每次注册/心跳刷新 |
 //! | `xdsd:{ns}:events` | STREAM | 注册变更事件 | `MAXLEN ~1000` + 7 天 |
 //! | `xdsd:{ns}:config-events` | STREAM | 配置变更事件 | `MAXLEN ~1024` + 7 天 |
+//! | `xdsd:webhook-queue` | STREAM | Webhook outbox 唤醒信号 | `MAXLEN ~10000` |
 //! | `xdsd:{ns}:svc:{svc}:idx` | SET | 该服务的实例 id | 无（靠快照构建清理空集合与过期成员） |
 //! | `xdsd:{ns}:svc:{svc}:i:{iid}` | HASH | 实例详情 | `3 × 心跳间隔` |
 //! | `xdsd:{ns}:health:{svc}:{iid}` | STRING | 主动探测结果 `1`/`0` | 30 秒（3 × 探测周期） |
@@ -59,6 +60,11 @@ pub fn health(ns: &str, svc: &str, instance_key: &str) -> String {
 /// 配置变更事件流（业务配置 / 组合 / 密钥的写操作都落这里）。
 pub fn config_events(ns: &str) -> String {
     join(&[&space(ns), "config-events"])
+}
+
+/// Webhook outbox 的全局唤醒事件流。
+pub fn webhook_queue() -> String {
+    join(&[KEY_PREFIX, "webhook-queue"])
 }
 
 /// 登录失败计数：`邮箱哈希 + 来源 IP`。
@@ -119,6 +125,7 @@ mod tests {
             config_events(NS),
             "xdsd:{01a1fd80-a232-7287-b44d-179af2807f7c}:config-events"
         );
+        assert_eq!(webhook_queue(), "xdsd:webhook-queue");
         assert_eq!(
             service_index(NS, "orders"),
             "xdsd:{01a1fd80-a232-7287-b44d-179af2807f7c}:svc:orders:idx"

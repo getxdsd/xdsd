@@ -9,7 +9,8 @@
 //! - **失败也要有个交代**：`failed` 只出现在「删库」这一步（PG 不可用）；其余
 //!   阶段超时一律记 `degraded` 并继续——删除是运维的明确意图，卡在中途比删偏更糟。
 
-use sea_orm::{ConnectionTrait, DatabaseConnection, DbBackend, DbErr, Statement};
+use sea_orm::sea_query::ArrayType;
+use sea_orm::{ConnectionTrait, DatabaseConnection, DbBackend, DbErr, Statement, Value};
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
@@ -248,6 +249,44 @@ pub async fn latest(db: &DatabaseConnection, namespace_id: &str) -> Result<Optio
         Some(row) => Ok(Some(map_row(&row)?)),
         None => Ok(None),
     }
+}
+
+/// 最近仍在进行或已降级的删除作业，每个可见空间至多返回最近一条。
+pub async fn recent_active_or_degraded(
+    db: &DatabaseConnection,
+    namespace_ids: &[String],
+    include_all: bool,
+    limit: u64,
+) -> Result<Vec<Job>, Error> {
+    if (!include_all && namespace_ids.is_empty()) || limit == 0 {
+        return Ok(Vec::new());
+    }
+    let ids = Value::Array(
+        ArrayType::String,
+        Some(Box::new(
+            namespace_ids
+                .iter()
+                .map(|id| Value::from(id.clone()))
+                .collect(),
+        )),
+    );
+    let stmt = Statement::from_sql_and_values(
+        DbBackend::Postgres,
+        format!(
+            r#"SELECT * FROM (
+                   SELECT DISTINCT ON ("namespace_id") {COLUMNS}
+                     FROM "xdsd"."namespace_deletions"
+                    WHERE $1::boolean OR "namespace_id" = ANY($2::uuid[])
+                    ORDER BY "namespace_id", "started_at" DESC
+               ) latest
+               WHERE latest."finished_at" IS NULL OR latest."phase" = 'degraded'
+               ORDER BY latest."updated_at" DESC
+               LIMIT $3"#
+        ),
+        [include_all.into(), ids, (limit.min(100) as i64).into()],
+    );
+    let rows = db.query_all_raw(stmt).await.map_err(Error::Db)?;
+    rows.iter().map(map_row).collect()
 }
 
 async fn latest_active(db: &DatabaseConnection, namespace_id: &str) -> Result<Option<Job>, Error> {

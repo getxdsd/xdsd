@@ -101,6 +101,8 @@ pub struct ResourceSet {
     encoded: HashMap<&'static str, Arc<Vec<wkt::Any>>>,
     /// 各 type_url 的「资源名 → `encoded` 下标」索引
     index: HashMap<&'static str, HashMap<String, usize>>,
+    /// 各 type_url 的资源所有者，与编码缓存下标一一对应；旧快照缺少 service id 时为空。
+    service_ids: HashMap<&'static str, Arc<Vec<Option<String>>>>,
     /// 各 type_url 的单资源版本（与 `encoded` 下标一一对应）：取值为
     /// 「该资源最后一次变化时的空间版本」。按名订阅靠它判断自己那份变没变，
     /// 别的资源变了不会惊动本订阅。
@@ -149,8 +151,13 @@ impl ResourceSet {
         let mut clusters = Vec::new();
         let mut assignments = Vec::new();
         let mut route_configs = Vec::new();
+        let mut listener_service_ids = Vec::new();
+        let mut route_service_ids = Vec::new();
+        let mut cluster_service_ids = Vec::new();
+        let mut assignment_service_ids = Vec::new();
 
         for (service, instances) in &snapshot.services {
+            let service_id = snapshot.service_ids.get(service).cloned();
             // 策略按**服务名**匹配：tag 变体继承该服务的策略（策略只管服务，不管变体）
             let overlay = crate::translate::overlay(policies.get(service));
             if policies.contains_key(service) {
@@ -166,10 +173,13 @@ impl ResourceSet {
             let tags = limited_tags(instances, limits, &mut report);
 
             clusters.push(build_cluster(&resource_name(ns, service), &overlay));
+            cluster_service_ids.push(service_id.clone());
             assignments.push(build_assignment(ns, service, &all, &mut report));
+            assignment_service_ids.push(service_id.clone());
             vhosts.push(build_vhost(&resource_name(ns, service), &overlay, &tags));
             // Listener 名 = 拨号目标（gRPC 客户端按名请求 LDS）
             listeners.push(build_listener(&resource_name(ns, service)));
+            listener_service_ids.push(service_id.clone());
 
             // tag-cluster：每个 (服务, tag) 组合，仅含带该 tag 的实例
             for tag in &tags {
@@ -180,13 +190,17 @@ impl ResourceSet {
                     .collect();
 
                 clusters.push(build_cluster(&resource_name(ns, &ident), &overlay));
+                cluster_service_ids.push(service_id.clone());
                 assignments.push(build_assignment(ns, &ident, &tagged, &mut report));
+                assignment_service_ids.push(service_id.clone());
                 // tag 变体自己不再分流：灰度只作用于主 vhost 的默认路由
                 vhosts.push(build_vhost(&resource_name(ns, &ident), &overlay, &[]));
                 listeners.push(build_listener(&resource_name(ns, &ident)));
+                listener_service_ids.push(service_id.clone());
             }
 
             route_configs.push(build_route_config(&resource_name(ns, service), vhosts));
+            route_service_ids.push(service_id);
         }
 
         let mut set = Self {
@@ -196,6 +210,15 @@ impl ResourceSet {
             assignments,
             encoded: HashMap::new(),
             index: HashMap::new(),
+            service_ids: HashMap::from([
+                (TYPE_LISTENER, Arc::new(listener_service_ids)),
+                (TYPE_ROUTE_CONFIG, Arc::new(route_service_ids)),
+                (TYPE_CLUSTER, Arc::new(cluster_service_ids)),
+                (
+                    TYPE_CLUSTER_LOAD_ASSIGNMENT,
+                    Arc::new(assignment_service_ids),
+                ),
+            ]),
             per_resource: HashMap::new(),
             space_version: String::new(),
         };
@@ -398,6 +421,36 @@ impl ResourceSet {
 
         let resources = hits.iter().map(|i| cache[*i].clone()).collect();
         (resources, self.subset_version_of_hits(type_url, &hits))
+    }
+
+    /// 服务 id 集合，与 `subset` 实际返回的资源范围一致。
+    ///
+    /// 仅返回资源确实携带的服务 id；旧快照或资源名冲突导致无法建立映射时不猜测归属。
+    pub fn service_ids_for_subset(&self, type_url: &str, names: &[String]) -> Vec<String> {
+        let Some(service_ids) = self.service_ids.get(type_url) else {
+            return Vec::new();
+        };
+        let hits: Vec<usize> = if names.is_empty() {
+            (0..service_ids.len()).collect()
+        } else {
+            let Some(index) = self.index.get(type_url) else {
+                return Vec::new();
+            };
+            let mut hits: Vec<usize> = names
+                .iter()
+                .filter_map(|name| index.get(name).copied())
+                .collect();
+            hits.sort_unstable();
+            hits.dedup();
+            hits
+        };
+
+        hits.into_iter()
+            .filter_map(|index| service_ids.get(index).and_then(Option::as_ref))
+            .cloned()
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect()
     }
 
     /// 订阅视角下的版本号（不克隆资源）

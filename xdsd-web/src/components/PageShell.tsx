@@ -13,14 +13,16 @@ import type { ReactNode } from "react";
 interface Props {
   title: string;
   description?: string;
+  breadcrumbs?: ReactNode;
   /** 右上角操作区（按钮、筛选器） */
   actions?: ReactNode;
   children: ReactNode;
 }
 
-export default function PageShell({ title, description, actions, children }: Props) {
+export default function PageShell({ title, description, breadcrumbs, actions, children }: Props) {
   return (
     <div className="flex flex-col gap-5">
+      {breadcrumbs}
       <header className="flex items-start justify-between gap-4">
         <div>
           <h1 tabIndex={-1} className="page-heading title-page text-ink-1">

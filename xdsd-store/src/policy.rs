@@ -91,6 +91,25 @@ pub struct Target {
     pub matched_by: String,
 }
 
+/// 只读预演中一项有效字段及其最先生效的策略来源。
+#[derive(Debug, Clone)]
+pub struct PreviewFieldSource {
+    pub service_name: String,
+    pub field: String,
+    pub value: serde_json::Value,
+    pub policy_id: String,
+    pub policy_name: String,
+    pub from_draft: bool,
+}
+
+/// 候选策略替换后的空间级解析结果。
+#[derive(Debug)]
+pub struct DraftResolution {
+    pub policies: std::collections::BTreeMap<String, xdsd_core::policy::Policy>,
+    pub targets: Vec<Target>,
+    pub effective_fields: Vec<PreviewFieldSource>,
+}
+
 impl Target {
     fn to_json(&self) -> serde_json::Value {
         serde_json::json!({
@@ -470,51 +489,8 @@ pub async fn publish(
         return Err(Error::NoTarget);
     }
     // 同优先级 + 同具体度 + 目标重叠：排序上完全平手，运行时只能靠名字兜底，
-    // 那不是用户能预期的结果——当场拒绝，让他调优先级
-    let matched_by = match parsed.r#match.r#type {
-        xdsd_core::policy::MatchType::Explicit => "explicit",
-        xdsd_core::policy::MatchType::Label => "label",
-        xdsd_core::policy::MatchType::Prefix => "prefix",
-        xdsd_core::policy::MatchType::All => "all_in_namespace",
-    };
-    if !targets.is_empty() {
-        let conflict = txn
-            .query_one_raw(Statement::from_sql_and_values(
-                DbBackend::Postgres,
-                r#"SELECT p."name" AS "name", count(*) AS "overlap"
-                     FROM "xdsd"."policies" p
-                     JOIN "xdsd"."policy_target" t ON t."policy_id" = p."id"
-                    WHERE p."namespace_id" = $1::uuid
-                      AND p."id" <> $2::uuid
-                      AND p."deleted_at" IS NULL AND p."disabled_at" IS NULL
-                      AND p."priority" = $3::integer
-                      AND t."matched_by" = $4
-                      AND t."service_id" = ANY($5::uuid[])
-                    GROUP BY p."name"
-                    ORDER BY count(*) DESC
-                    LIMIT 1"#,
-                [
-                    cur.namespace_id.clone().into(),
-                    policy_id.into(),
-                    parsed.priority.into(),
-                    matched_by.into(),
-                    targets
-                        .iter()
-                        .map(|t| t.service_id.clone())
-                        .collect::<Vec<_>>()
-                        .into(),
-                ],
-            ))
-            .await
-            .map_err(Error::Db)?;
-        if let Some(row) = conflict {
-            let other: String = row.try_get("", "name").map_err(Error::Db)?;
-            return Err(Error::TargetConflict(format!(
-                "与策略 {other} 的优先级（{}）和匹配方式都相同，且目标有重叠；请调整 priority",
-                parsed.priority
-            )));
-        }
-    }
+    // 那不是用户能预期的结果——当场拒绝，让他调优先级。
+    check_target_conflict(&txn, &cur.namespace_id, policy_id, &parsed, &targets).await?;
     let version = crate::next_version(&txn, &cur.namespace_id, crate::now_us()).await?;
 
     let stmt = Statement::from_sql_and_values(
@@ -992,6 +968,62 @@ async fn expand(
     Ok(targets)
 }
 
+/// 校验候选策略是否与已发布策略产生无法预期的同级重叠。
+async fn check_target_conflict(
+    conn: &impl ConnectionTrait,
+    namespace_id: &str,
+    policy_id: &str,
+    parsed: &xdsd_core::policy::Policy,
+    targets: &[Target],
+) -> Result<(), Error> {
+    if targets.is_empty() {
+        return Ok(());
+    }
+    let matched_by = match parsed.r#match.r#type {
+        xdsd_core::policy::MatchType::Explicit => "explicit",
+        xdsd_core::policy::MatchType::Label => "label",
+        xdsd_core::policy::MatchType::Prefix => "prefix",
+        xdsd_core::policy::MatchType::All => "all_in_namespace",
+    };
+    let conflict = conn
+        .query_one_raw(Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            r#"SELECT p."name" AS "name", count(*) AS "overlap"
+                 FROM "xdsd"."policies" p
+                 JOIN "xdsd"."policy_target" t ON t."policy_id" = p."id"
+                WHERE p."namespace_id" = $1::uuid
+                  AND p."id" <> $2::uuid
+                  AND p."deleted_at" IS NULL AND p."disabled_at" IS NULL
+                  AND p."priority" = $3::integer
+                  AND t."matched_by" = $4
+                  AND t."service_id" = ANY($5::uuid[])
+                GROUP BY p."name"
+                ORDER BY count(*) DESC
+                LIMIT 1"#,
+            [
+                namespace_id.into(),
+                policy_id.into(),
+                parsed.priority.into(),
+                matched_by.into(),
+                targets
+                    .iter()
+                    .map(|target| target.service_id.clone())
+                    .collect::<Vec<_>>()
+                    .into(),
+            ],
+        ))
+        .await
+        .map_err(Error::Db)?;
+    if let Some(row) = conflict {
+        let other: String = row.try_get("", "name").map_err(Error::Db)?;
+        return Err(Error::TargetConflict(format!(
+            "与策略 {other} 的优先级（{}）和匹配方式都相同，且目标有重叠；请调整 priority",
+            parsed.priority
+        )));
+    }
+    Ok(())
+}
+
 /// 整体替换某策略的展开结果（先删后插，同一事务内）。
 async fn write_targets(
     txn: &impl ConnectionTrait,
@@ -1421,4 +1453,148 @@ pub async fn resolved_namespace(
         out.insert(service, policy);
     }
     Ok(out)
+}
+
+/// 只读地以候选草稿替换一条策略，重新解析空间内每个服务的有效策略。
+///
+/// 不写 `policy_target`、版本、审计或事件；候选规则和真实发布共用同一目标展开与
+/// 同级冲突校验逻辑。
+pub async fn resolved_namespace_with_draft(
+    db: &DatabaseConnection,
+    namespace_id: &str,
+    replaced_policy_id: &str,
+    candidate_name: &str,
+    source: &str,
+) -> Result<DraftResolution, Error> {
+    let candidate = parse_policy(source)?;
+    let targets = expand(db, namespace_id, &candidate).await?;
+    if targets.is_empty() && candidate.r#match.r#type != xdsd_core::policy::MatchType::All {
+        return Err(Error::NoTarget);
+    }
+    check_target_conflict(db, namespace_id, replaced_policy_id, &candidate, &targets).await?;
+
+    let stmt = Statement::from_sql_and_values(
+        DbBackend::Postgres,
+        r#"SELECT s."name" AS "service_name", p."id"::text AS "policy_id",
+                  p."name" AS "policy_name",
+                  COALESCE(p."priority", 0) AS "priority", t."matched_by",
+                  p."value_parsed"::text AS "value_parsed"
+             FROM "xdsd"."policies" p
+             JOIN "xdsd"."policy_target" t ON t."policy_id" = p."id"
+             JOIN "xdsd"."services" s ON s."id" = t."service_id"
+            WHERE p."namespace_id" = $1::uuid
+              AND p."id" <> $2::uuid
+              AND p."deleted_at" IS NULL AND p."disabled_at" IS NULL
+              AND p."value_source" IS NOT NULL
+              AND (p."expires_at" IS NULL OR p."expires_at" > now())
+            ORDER BY s."name", p."priority",
+                     CASE t."matched_by"
+                          WHEN 'explicit' THEN 0
+                          WHEN 'label' THEN 1
+                          WHEN 'prefix' THEN 2
+                          ELSE 3
+                     END,
+                     p."name""#,
+        [namespace_id.into(), replaced_policy_id.into()],
+    );
+    let rows = db.query_all_raw(stmt).await.map_err(Error::Db)?;
+    let mut ranked: std::collections::BTreeMap<
+        String,
+        Vec<(i32, u8, String, String, bool, serde_json::Value)>,
+    > = std::collections::BTreeMap::new();
+
+    for row in &rows {
+        let service: String = row.try_get("", "service_name").map_err(Error::Db)?;
+        let policy_id: String = row.try_get("", "policy_id").map_err(Error::Db)?;
+        let name: String = row.try_get("", "policy_name").map_err(Error::Db)?;
+        let priority: i32 = row.try_get("", "priority").map_err(Error::Db)?;
+        let matched_by: String = row.try_get("", "matched_by").map_err(Error::Db)?;
+        let raw: String = row.try_get("", "value_parsed").map_err(Error::Db)?;
+        let parsed = serde_json::from_str(&raw)
+            .map_err(|err| Error::Invalid(format!("发布态 JSON 坏了: {err}")))?;
+        ranked.entry(service).or_default().push((
+            priority,
+            specificity(&matched_by),
+            name,
+            policy_id,
+            false,
+            parsed,
+        ));
+    }
+
+    let matched_by = match candidate.r#match.r#type {
+        xdsd_core::policy::MatchType::Explicit => "explicit",
+        xdsd_core::policy::MatchType::Label => "label",
+        xdsd_core::policy::MatchType::Prefix => "prefix",
+        xdsd_core::policy::MatchType::All => "all_in_namespace",
+    };
+    let candidate_json = xdsd_core::policy::to_json_value(&candidate);
+    for target in &targets {
+        ranked
+            .entry(target.service_name.clone())
+            .or_default()
+            .push((
+                candidate.priority,
+                specificity(matched_by),
+                candidate_name.to_string(),
+                replaced_policy_id.to_string(),
+                true,
+                candidate_json.clone(),
+            ));
+    }
+
+    let mut out = std::collections::BTreeMap::new();
+    let mut effective_fields = Vec::new();
+    for (service, mut policies) in ranked {
+        policies.sort_by(|left, right| {
+            left.0
+                .cmp(&right.0)
+                .then_with(|| left.1.cmp(&right.1))
+                .then_with(|| left.2.cmp(&right.2))
+        });
+        let mut fields = serde_json::Map::new();
+        for (_, _, policy_name, policy_id, from_draft, value) in policies {
+            let Some(map) = value.as_object() else {
+                continue;
+            };
+            for (field, field_value) in map {
+                if field != "priority" && field != "match" {
+                    if !fields.contains_key(field) {
+                        fields.insert(field.clone(), field_value.clone());
+                        effective_fields.push(PreviewFieldSource {
+                            service_name: service.clone(),
+                            field: field.clone(),
+                            value: field_value.clone(),
+                            policy_id: policy_id.clone(),
+                            policy_name: policy_name.clone(),
+                            from_draft,
+                        });
+                    }
+                }
+            }
+        }
+        fields.insert("match".into(), serde_json::json!({ "type": "all" }));
+        let policy = xdsd_core::policy::from_json_value(serde_json::Value::Object(fields))
+            .map_err(|err| Error::Invalid(err.to_string()))?;
+        out.insert(service, policy);
+    }
+    effective_fields.sort_by(|left, right| {
+        left.service_name
+            .cmp(&right.service_name)
+            .then_with(|| left.field.cmp(&right.field))
+    });
+    Ok(DraftResolution {
+        policies: out,
+        targets,
+        effective_fields,
+    })
+}
+
+fn specificity(matched_by: &str) -> u8 {
+    match matched_by {
+        "explicit" => 0,
+        "label" => 1,
+        "prefix" => 2,
+        _ => 3,
+    }
 }

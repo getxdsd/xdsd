@@ -4,41 +4,39 @@
  * 服务由实例注册时自动建行，这里不提供「新建」——手工造一个没人上报的服务只会
  * 让策略目标悬空。能做的是看、删（实例下次上报会自动重建）。
  *
- * 详情抽屉里带**生效回显**：这个服务当前命中哪些策略、每个字段的值来自哪条策略的
+ * 详情工作台带**生效回显**：这个服务当前命中哪些策略、每个字段的值来自哪条策略的
  * 哪一版、被谁覆盖。排障时第一个要问的就是这个，没有它只能翻库猜。
  */
 
+import { Button, Form, Input, Message, Modal, Radio, Table, Tooltip } from "@arco-design/web-react";
 import {
-  Button,
-  Drawer,
-  Form,
-  Input,
-  Message,
-  Modal,
-  Radio,
-  Table,
-  Tooltip,
-} from "@arco-design/web-react";
-import { IconDelete, IconEdit, IconRefresh, IconSearch } from "@arco-design/web-react/icon";
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { useNavigate, useParams } from "react-router";
+  IconCopy,
+  IconDelete,
+  IconEdit,
+  IconRefresh,
+  IconSearch,
+} from "@arco-design/web-react/icon";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Link, useNavigate, useParams } from "react-router";
 
 import type {
   AvailabilityView,
   EffectiveFieldView,
   EffectivePolicyResponse,
   InstanceListResponse,
+  InstanceSummary,
   ServiceListResponse,
+  ServicePushResultListResponse,
   ServiceView,
 } from "#/bindings";
 import PageShell from "@/components/PageShell";
+import { useNamespaces } from "@/hooks/useNamespaces";
 import { useI18n } from "@/i18n";
 import { can } from "@/iam";
 import { API_PREFIX } from "@/infra/env";
 import { deleteJson, errorMessage, getJson, putJson } from "@/infra/http";
 import { useRuntimeStore } from "@/stores/runtime";
 
-/** RFC3339 → 本地时间，精确到分钟 */
 /** 秒数 → 紧凑时长（`48m` / `7h` / `720h`）。可用性的分母用它，一眼看到量级。 */
 function formatUptime(secs: number): string {
   if (secs < 60) return `${Math.round(secs)}s`;
@@ -47,15 +45,16 @@ function formatUptime(secs: number): string {
   return `${Math.floor(minutes / 60)}h`;
 }
 
+/** RFC3339 → 本地时间，精确到分钟 */
 function formatStamp(value: string): string {
   const time = new Date(value);
   if (Number.isNaN(time.getTime())) return value;
   return time.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
 }
 
-/** 标签 chips：`key=value`，等宽显示，空标签给占位 */
-/** 卡片上色带的窗口：与后端 `days` 上限一致。 */
+/** 列表卡片窗口；详情日历单独展示近 365 天。 */
 const UPTIME_DAYS = 30;
+const YEAR_DAYS = 365;
 
 /** 档位 → CSS 变量。未观测用 idle，不要用灰白以外的颜色冒充状态。 */
 const TONE: Record<string, string> = {
@@ -72,6 +71,15 @@ const GRADE_KEY = {
   down: "services.uptime.down",
   unknown: "services.uptime.unknown",
 } as const;
+
+const DETAIL_SECTIONS = [
+  { id: "overview", label: "services.detail.section.overview" },
+  { id: "instances", label: "services.detail.section.instances" },
+  { id: "availability", label: "services.detail.section.availability" },
+  { id: "xds", label: "services.detail.section.xds" },
+  { id: "pushes", label: "services.detail.section.pushes" },
+  { id: "policies", label: "services.detail.section.policies" },
+] as const;
 
 /**
  * 30 个格子，从最早到今天。
@@ -115,12 +123,26 @@ function uptimeBars(
   return bars;
 }
 
+function uptimeCalendar(
+  view: AvailabilityView | null,
+): { key: string; bar: ReturnType<typeof uptimeBars>[number] | null }[] {
+  const bars = uptimeBars(view ?? undefined, YEAR_DAYS);
+  const firstDay = bars[0]?.day;
+  const padding = firstDay ? new Date(`${firstDay}T00:00:00Z`).getUTCDay() : 0;
+  const weekdays = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"];
+  return [
+    ...weekdays.slice(0, padding).map((day) => ({ key: `padding-${day}`, bar: null })),
+    ...bars.map((bar) => ({ key: bar.day, bar })),
+  ];
+}
+
 /** 可用率：没有观测时给 `—`，不能显示 0%（那会被读成「全挂了」）。 */
 function uptimeText(view: AvailabilityView | undefined): string {
   if (!view || view.uptime === null) return "—";
   return `${(view.uptime * 100).toFixed(2)}%`;
 }
 
+/** 标签 chips：`key=value`，等宽显示，空标签给占位 */
 function Tags({ tags, empty }: { tags: Record<string, string>; empty: string }) {
   const entries = Object.entries(tags);
   if (entries.length === 0) {
@@ -141,10 +163,12 @@ function Tags({ tags, empty }: { tags: Record<string, string>; empty: string }) 
 }
 
 export default function ServicesPage() {
-  const { nsId = "" } = useParams();
+  const { nsId = "", serviceId } = useParams();
   const { t } = useI18n();
   const permissions = useRuntimeStore((state) => state.permissions);
   const canWrite = can(permissions, nsId, "policy", "write");
+  const { namespaces } = useNamespaces();
+  const namespace = namespaces?.find((item) => item.id === nsId);
 
   const [services, setServices] = useState<ServiceView[] | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -152,10 +176,12 @@ export default function ServicesPage() {
 
   /** 每个服务的在线实例数；`null` = 拿不到（注册表不可用或请求失败） */
   const [instanceCounts, setInstanceCounts] = useState<Record<string, number> | null>(null);
+  const [instanceRows, setInstanceRows] = useState<InstanceSummary[] | null>(null);
+  const [instanceError, setInstanceError] = useState<string | null>(null);
 
   /** 每个服务的窗口可用性，按服务 id 索引；`null` = 还没拿到 */
   const [availability, setAvailability] = useState<Record<string, AvailabilityView> | null>(null);
-  /** uptime 窗口（天）。上限 30，与后端一致——超限会被拒，前端不该发。 */
+  /** 列表色带窗口（天）；年度日历在详情内单独加载。 */
   const [windowDays, setWindowDays] = useState(UPTIME_DAYS);
   const navigate = useNavigate();
 
@@ -163,6 +189,20 @@ export default function ServicesPage() {
   const [effective, setEffective] = useState<EffectivePolicyResponse | null>(null);
   const [effectiveError, setEffectiveError] = useState<string | null>(null);
   const [effectiveLoading, setEffectiveLoading] = useState(false);
+  const [servicePushResults, setServicePushResults] = useState<
+    ServicePushResultListResponse["results"] | null
+  >(null);
+  const [servicePushError, setServicePushError] = useState<string | null>(null);
+  const [servicePushLoading, setServicePushLoading] = useState(false);
+  const [annualAvailability, setAnnualAvailability] = useState<AvailabilityView | null>(null);
+  const [annualError, setAnnualError] = useState<string | null>(null);
+  const [annualLoading, setAnnualLoading] = useState(false);
+  const [selectedDay, setSelectedDay] = useState<ReturnType<typeof uptimeBars>[number] | null>(
+    null,
+  );
+  const calendarCells = uptimeCalendar(annualAvailability);
+  const annualRequestId = useRef(0);
+  const servicePushRequestId = useRef(0);
 
   /** 编辑弹窗：`null` = 关闭 */
   const [editing, setEditing] = useState<ServiceView | null>(null);
@@ -216,17 +256,21 @@ export default function ServicesPage() {
    * 为它把整张表打成错误态反而更糟。所以这里自己吞掉异常，只把数字置空。
    */
   const loadCounts = useCallback(async () => {
+    setInstanceError(null);
     try {
       const payload = await getJson<InstanceListResponse>(
         `${API_PREFIX}/namespaces/${nsId}/instances`,
       );
+      setInstanceRows(payload.instances);
       const counts: Record<string, number> = {};
       for (const item of payload.instances) {
         counts[item.service] = (counts[item.service] ?? 0) + 1;
       }
       setInstanceCounts(counts);
-    } catch {
+    } catch (err) {
+      setInstanceRows(null);
       setInstanceCounts(null);
+      setInstanceError(errorMessage(err));
     }
   }, [nsId]);
 
@@ -278,7 +322,7 @@ export default function ServicesPage() {
       .join("\n");
   }
 
-  /** 打开详情：同时取生效回显（抽屉里各自显示加载态，互不阻塞） */
+  /** 读取服务详情：生效回显和年度可用性各自显示加载态，互不阻塞 */
   /**
    * 复制徽章地址。
    *
@@ -302,7 +346,16 @@ export default function ServicesPage() {
     }
   }
 
-  const openDetail = useCallback(
+  async function copyDetailLink() {
+    try {
+      await navigator.clipboard.writeText(window.location.href);
+      Message.success(t("services.detail.link.copied"));
+    } catch {
+      Message.error(t("common.requestFailed"));
+    }
+  }
+
+  const loadDetail = useCallback(
     async (service: ServiceView) => {
       setDetail(service);
       setEffective(null);
@@ -321,6 +374,99 @@ export default function ServicesPage() {
     },
     [nsId],
   );
+
+  const openDetail = useCallback(
+    (service: ServiceView) => {
+      navigate(`/namespace/${nsId}/services/${encodeURIComponent(service.id)}`);
+    },
+    [navigate, nsId],
+  );
+
+  useEffect(() => {
+    if (!serviceId) {
+      setDetail(null);
+      setEffective(null);
+      return;
+    }
+    if (!services) return;
+    const service = services.find((item) => item.id === serviceId);
+    if (!service) {
+      navigate(`/namespace/${nsId}/services`, { replace: true });
+      return;
+    }
+    void loadDetail(service);
+  }, [loadDetail, navigate, nsId, serviceId, services]);
+
+  const detailId = detail?.id;
+  const serviceInstances = detail
+    ? (instanceRows?.filter((item) => item.service === detail.name) ?? null)
+    : null;
+  const loadAnnualAvailability = useCallback(
+    async (id: string) => {
+      const requestId = ++annualRequestId.current;
+      setAnnualAvailability(null);
+      setAnnualError(null);
+      setAnnualLoading(true);
+      const query = new URLSearchParams({
+        serviceIds: id,
+        days: String(YEAR_DAYS),
+      });
+      try {
+        const payload = await getJson<{ services: AvailabilityView[] }>(
+          `${API_PREFIX}/namespaces/${nsId}/availability?${query}`,
+        );
+        if (requestId === annualRequestId.current) {
+          setAnnualAvailability(payload.services[0] ?? null);
+        }
+      } catch (err) {
+        if (requestId === annualRequestId.current) setAnnualError(errorMessage(err));
+      } finally {
+        if (requestId === annualRequestId.current) setAnnualLoading(false);
+      }
+    },
+    [nsId],
+  );
+  const loadServicePushResults = useCallback(
+    async (id: string) => {
+      const requestId = ++servicePushRequestId.current;
+      setServicePushResults(null);
+      setServicePushError(null);
+      setServicePushLoading(true);
+      try {
+        const payload = await getJson<ServicePushResultListResponse>(
+          `${API_PREFIX}/namespaces/${nsId}/services/${id}/push-results?limit=50`,
+        );
+        if (requestId === servicePushRequestId.current) setServicePushResults(payload.results);
+      } catch (err) {
+        if (requestId === servicePushRequestId.current) setServicePushError(errorMessage(err));
+      } finally {
+        if (requestId === servicePushRequestId.current) setServicePushLoading(false);
+      }
+    },
+    [nsId],
+  );
+
+  useEffect(() => {
+    if (!detailId) {
+      annualRequestId.current += 1;
+      setAnnualAvailability(null);
+      setAnnualError(null);
+      setAnnualLoading(false);
+      return;
+    }
+    void loadAnnualAvailability(detailId);
+  }, [detailId, loadAnnualAvailability]);
+
+  useEffect(() => {
+    if (detailId) {
+      void loadServicePushResults(detailId);
+    } else {
+      servicePushRequestId.current += 1;
+      setServicePushResults(null);
+      setServicePushError(null);
+      setServicePushLoading(false);
+    }
+  }, [detailId, loadServicePushResults]);
 
   const openEditor = (service: ServiceView) => {
     setEditing(service);
@@ -407,18 +553,45 @@ export default function ServicesPage() {
 
   return (
     <PageShell
-      title={t("services.title")}
-      description={t("services.description")}
+      breadcrumbs={
+        serviceId ? (
+          <nav
+            aria-label={t("services.detail.breadcrumb")}
+            className="flex flex-wrap items-center gap-2 text-micro text-ink-3"
+          >
+            <Link className="hover:text-brand" to={`/namespace/${nsId}/overview`}>
+              {namespace?.name ?? t("nav.group.namespace")}
+            </Link>
+            <span aria-hidden>/</span>
+            <Link className="hover:text-brand" to={`/namespace/${nsId}/services`}>
+              {t("nav.page.services")}
+            </Link>
+            <span aria-hidden>/</span>
+            <span className="text-ink-2">{detail?.name ?? t("services.detail.title")}</span>
+          </nav>
+        ) : undefined
+      }
+      title={serviceId ? (detail?.name ?? t("services.detail.title")) : t("services.title")}
+      description={serviceId ? t("services.detail.workbenchHint") : t("services.description")}
       actions={
-        <Button
-          icon={<IconRefresh />}
-          size="small"
-          aria-label={t("common.refresh")}
-          onClick={refresh}
-        />
+        serviceId ? (
+          <Button size="small" onClick={() => navigate(`/namespace/${nsId}/services`)}>
+            {t("services.detail.back")}
+          </Button>
+        ) : (
+          <Button
+            icon={<IconRefresh />}
+            size="small"
+            aria-label={t("common.refresh")}
+            onClick={refresh}
+          />
+        )
       }
     >
-      <div className="rounded-panel border border-line bg-panel shadow-panel">
+      <div
+        hidden={Boolean(serviceId)}
+        className="rounded-panel border border-line bg-panel shadow-panel"
+      >
         <div className="flex items-center justify-between gap-3 border-b border-line-faint px-5 py-3">
           <Input
             allowClear
@@ -475,13 +648,16 @@ export default function ServicesPage() {
               return (
                 <article
                   key={service.id}
-                  className="group flex cursor-pointer flex-col gap-2.5 rounded-xl border border-line bg-panel p-4 shadow-panel transition-colors hover:border-line-strong"
-                  onClick={() => navigate(instancesUrl)}
+                  className="group flex flex-col gap-2.5 rounded-xl border border-line bg-panel p-4 shadow-panel transition-colors hover:border-line-strong"
                 >
                   <div className="flex items-start justify-between gap-2">
-                    <span className="min-w-0 truncate text-body font-medium text-ink-1 group-hover:text-brand">
+                    <button
+                      type="button"
+                      className="min-w-0 truncate text-left text-body font-medium text-ink-1 hover:text-brand"
+                      onClick={() => openDetail(service)}
+                    >
                       {service.name}
-                    </span>
+                    </button>
                     {/* 徽章是独立动作：点它复制，不要连带跳转 */}
                     <button
                       type="button"
@@ -554,14 +730,26 @@ export default function ServicesPage() {
                   <div className="mt-auto flex items-center justify-between gap-2 text-micro text-ink-3">
                     <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
                       <span>
-                        {t("services.instances.count", {
-                          count: instanceCounts?.[service.name] ?? 0,
-                        })}
+                        {instanceCounts
+                          ? t("services.instances.count", {
+                              count: instanceCounts[service.name] ?? 0,
+                            })
+                          : t("services.instances.unavailable")}
                       </span>
                       {Object.keys(service.tags).length > 0 ? (
                         <Tags tags={service.tags} empty="" />
                       ) : null}
                     </div>
+                    <button
+                      type="button"
+                      className="shrink-0 text-micro text-ink-3 hover:text-brand"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        navigate(instancesUrl);
+                      }}
+                    >
+                      {t("services.instances.open", { name: service.name })}
+                    </button>
                     <button
                       type="button"
                       className="shrink-0 text-micro text-ink-3 hover:text-brand"
@@ -580,52 +768,226 @@ export default function ServicesPage() {
         )}
       </div>
 
-      {/* 详情 + 生效回显 */}
-      <Drawer
-        visible={detail !== null}
-        title={t("services.detail.title")}
-        width={560}
-        footer={null}
-        unmountOnExit
-        onCancel={() => setDetail(null)}
-      >
-        {detail ? (
+      {serviceId ? (
+        detail ? (
           <div className="flex flex-col gap-5">
-            {canWrite ? (
-              <div className="flex justify-end">
+            <nav
+              aria-label={t("services.detail.sections")}
+              className="flex flex-wrap gap-2 rounded-panel border border-line bg-panel p-3 shadow-panel"
+            >
+              {DETAIL_SECTIONS.map(({ id, label }) => (
+                <a
+                  key={id}
+                  href={`#service-${id}`}
+                  className="rounded-tag px-2.5 py-1 text-meta text-ink-2 hover:bg-subtle hover:text-brand"
+                >
+                  {t(label)}
+                </a>
+              ))}
+            </nav>
+
+            <div className="flex flex-wrap justify-end gap-2">
+              <Button size="small" icon={<IconCopy />} onClick={() => void copyDetailLink()}>
+                {t("services.detail.copyLink")}
+              </Button>
+              <Button
+                size="small"
+                onClick={() =>
+                  navigate(
+                    `/namespace/${nsId}/services/${encodeURIComponent(detail.name)}/instances`,
+                  )
+                }
+              >
+                {t("services.instances.open", { name: detail.name })}
+              </Button>
+              {canWrite ? (
                 <Button size="small" icon={<IconEdit />} onClick={() => openEditor(detail)}>
                   {t("services.edit")}
                 </Button>
-              </div>
-            ) : null}
-            <dl className="flex flex-col gap-3">
-              <div className="flex flex-col gap-0.5">
-                <dt className="text-micro text-ink-3">{t("services.detail.name")}</dt>
-                <dd className="text-body font-medium text-ink-1">{detail.name}</dd>
-              </div>
-              <div className="flex flex-col gap-0.5">
-                <dt className="text-micro text-ink-3">{t("services.detail.id")}</dt>
-                <dd className="font-mono text-meta text-ink-2 break-all">{detail.id}</dd>
-              </div>
-              <div className="flex flex-col gap-0.5">
-                <dt className="text-micro text-ink-3">{t("services.detail.tags")}</dt>
-                <dd>
-                  <Tags tags={detail.tags} empty={t("services.noTags")} />
-                </dd>
-              </div>
-              <div className="flex flex-col gap-0.5">
-                <dt className="text-micro text-ink-3">{t("services.detail.description")}</dt>
-                <dd className="text-meta text-ink-2">
-                  {detail.description ?? t("services.noDescription")}
-                </dd>
-              </div>
-              <div className="flex flex-col gap-0.5">
-                <dt className="text-micro text-ink-3">{t("services.detail.updated")}</dt>
-                <dd className="tnum text-meta text-ink-2">{formatStamp(detail.updatedAt)}</dd>
-              </div>
-            </dl>
+              ) : null}
+            </div>
+            <section
+              id="service-overview"
+              className="flex flex-col gap-3 rounded-panel border border-line bg-panel p-5 shadow-panel"
+            >
+              <h2 className="title-section text-ink-1">{t("services.detail.section.overview")}</h2>
+              <dl className="grid gap-4 sm:grid-cols-2">
+                <div className="flex flex-col gap-0.5">
+                  <dt className="text-micro text-ink-3">{t("services.detail.name")}</dt>
+                  <dd className="text-body font-medium text-ink-1">{detail.name}</dd>
+                </div>
+                <div className="flex flex-col gap-0.5">
+                  <dt className="text-micro text-ink-3">{t("services.detail.id")}</dt>
+                  <dd className="font-mono text-meta text-ink-2 break-all">{detail.id}</dd>
+                </div>
+                <div className="flex flex-col gap-0.5">
+                  <dt className="text-micro text-ink-3">{t("services.detail.tags")}</dt>
+                  <dd>
+                    <Tags tags={detail.tags} empty={t("services.noTags")} />
+                  </dd>
+                </div>
+                <div className="flex flex-col gap-0.5">
+                  <dt className="text-micro text-ink-3">{t("services.detail.description")}</dt>
+                  <dd className="text-meta text-ink-2">
+                    {detail.description ?? t("services.noDescription")}
+                  </dd>
+                </div>
+                <div className="flex flex-col gap-0.5">
+                  <dt className="text-micro text-ink-3">{t("services.detail.updated")}</dt>
+                  <dd className="tnum text-meta text-ink-2">{formatStamp(detail.updatedAt)}</dd>
+                </div>
+              </dl>
+            </section>
 
-            <section className="flex flex-col gap-2">
+            <section
+              id="service-instances"
+              className="flex flex-col gap-2 rounded-panel border border-line bg-panel p-5 shadow-panel"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="title-section text-ink-1">{t("services.instances.title")}</h3>
+                  <p className="mt-1 text-meta text-ink-3">
+                    {serviceInstances
+                      ? t("services.instances.count", { count: serviceInstances.length })
+                      : t("services.instances.hint")}
+                  </p>
+                </div>
+                <Button
+                  size="small"
+                  onClick={() =>
+                    navigate(
+                      `/namespace/${nsId}/services/${encodeURIComponent(detail.name)}/instances`,
+                    )
+                  }
+                >
+                  {t("services.instances.open", { name: detail.name })}
+                </Button>
+              </div>
+              {instanceError ? (
+                <div role="alert" className="flex items-center justify-between gap-3">
+                  <span className="text-meta text-danger">{instanceError}</span>
+                  <Button size="small" type="text" onClick={() => void loadCounts()}>
+                    {t("common.retry")}
+                  </Button>
+                </div>
+              ) : serviceInstances === null ? (
+                <p className="text-meta text-ink-3">{t("common.loading")}</p>
+              ) : serviceInstances.length === 0 ? (
+                <p className="text-meta text-ink-3">{t("services.instances.none")}</p>
+              ) : (
+                <ul className="flex flex-col divide-y divide-line-faint rounded-control border border-line-faint">
+                  {serviceInstances.map((instance) => (
+                    <li
+                      key={instance.instanceKey}
+                      className="flex flex-wrap items-center justify-between gap-2 px-3 py-2"
+                    >
+                      <span className="min-w-0 truncate font-mono text-meta text-ink-1">
+                        {instance.endpoint}
+                      </span>
+                      <span className="text-micro text-ink-3">
+                        {instance.lastPush === null
+                          ? t("instances.push.none")
+                          : instance.lastPush.acked
+                            ? t("instances.push.acked")
+                            : t("instances.push.nacked")}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </section>
+
+            <section
+              id="service-availability"
+              className="flex flex-col gap-2 rounded-panel border border-line bg-panel p-5 shadow-panel"
+            >
+              <div>
+                <h3 className="title-section text-ink-1">{t("services.calendar.title")}</h3>
+                <p className="mt-1 text-meta text-ink-3">{t("services.calendar.hint")}</p>
+              </div>
+              {annualLoading ? (
+                <p className="text-meta text-ink-3">{t("common.loading")}</p>
+              ) : annualError ? (
+                <div role="alert" className="flex items-center justify-between gap-3">
+                  <span className="text-meta text-danger">{annualError}</span>
+                  <Button
+                    size="small"
+                    type="text"
+                    onClick={() => {
+                      if (detail) void loadAnnualAvailability(detail.id);
+                    }}
+                  >
+                    {t("common.retry")}
+                  </Button>
+                </div>
+              ) : annualAvailability ? (
+                <>
+                  <p className="text-meta font-medium text-ink-1">
+                    {uptimeText(annualAvailability)}
+                  </p>
+                  <div
+                    className="grid gap-1"
+                    style={{
+                      gridAutoFlow: "column",
+                      gridTemplateColumns: "repeat(53, minmax(0, 1fr))",
+                      gridTemplateRows: "repeat(7, minmax(0, 1fr))",
+                    }}
+                  >
+                    {calendarCells.map(({ key, bar }) =>
+                      bar ? (
+                        <Tooltip
+                          key={key}
+                          position="top"
+                          content={
+                            <div className="flex flex-col gap-0.5 py-0.5 text-micro">
+                              <span className="font-medium tnum">{bar.day}</span>
+                              {bar.checkedSec > 0 ? (
+                                <>
+                                  <span>
+                                    {t("services.uptime.dayUptime", {
+                                      pct: (
+                                        (bar.healthySec / Math.max(bar.checkedSec, 1)) *
+                                        100
+                                      ).toFixed(2),
+                                    })}
+                                  </span>
+                                  <span className="text-ink-3">
+                                    {t("services.uptime.scope", {
+                                      online: formatUptime(bar.checkedSec),
+                                      healthy: formatUptime(bar.healthySec),
+                                    })}
+                                  </span>
+                                </>
+                              ) : (
+                                <span className="text-ink-3">{t("services.uptime.none")}</span>
+                              )}
+                            </div>
+                          }
+                        >
+                          <button
+                            type="button"
+                            aria-label={bar.day}
+                            title={bar.day}
+                            className="aspect-square min-w-0 rounded-[2px] p-0 outline-offset-1 hover:ring-1 hover:ring-brand"
+                            style={{ background: TONE[bar.state] ?? TONE.unknown }}
+                            onClick={() => setSelectedDay(bar)}
+                          />
+                        </Tooltip>
+                      ) : (
+                        <span key={key} aria-hidden className="aspect-square" />
+                      ),
+                    )}
+                  </div>
+                </>
+              ) : (
+                <p className="text-meta text-ink-3">{t("services.uptime.none")}</p>
+              )}
+            </section>
+
+            <section
+              id="service-xds"
+              className="flex flex-col gap-2 rounded-panel border border-line bg-panel p-5 shadow-panel"
+            >
               <div>
                 <h3 className="title-section text-ink-1">{t("services.xds.title")}</h3>
                 <p className="mt-1 text-meta text-ink-3">{t("services.xds.hint")}</p>
@@ -653,7 +1015,70 @@ export default function ServicesPage() {
               </dl>
             </section>
 
-            <section className="flex flex-col gap-2">
+            <section
+              id="service-pushes"
+              className="flex flex-col gap-2 rounded-panel border border-line bg-panel p-5 shadow-panel"
+            >
+              <div>
+                <h3 className="title-section text-ink-1">{t("services.pushHistory.title")}</h3>
+                <p className="mt-1 text-meta text-ink-3">{t("services.pushHistory.scopeHint")}</p>
+              </div>
+              {servicePushLoading ? (
+                <p className="text-meta text-ink-3">{t("common.loading")}</p>
+              ) : servicePushError ? (
+                <div role="alert" className="flex items-center justify-between gap-3">
+                  <span className="text-meta text-danger">{servicePushError}</span>
+                  <Button
+                    size="small"
+                    type="text"
+                    onClick={() => void loadServicePushResults(detail.id)}
+                  >
+                    {t("common.retry")}
+                  </Button>
+                </div>
+              ) : servicePushResults && servicePushResults.length > 0 ? (
+                <ul className="flex flex-col divide-y divide-line-faint rounded-control border border-line-faint">
+                  {servicePushResults.map((result) => (
+                    <li
+                      key={`${result.version}:${result.typeUrl}`}
+                      className="flex flex-col gap-1 px-3 py-2"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="font-mono text-meta text-ink-1">
+                          {result.typeUrl.split(".").pop() ?? result.typeUrl}
+                        </span>
+                        <span className="text-micro text-ink-3">
+                          {formatStamp(result.updatedAt)}
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-micro text-ink-2">
+                        <span>
+                          {t("services.pushHistory.version", { version: result.version })}
+                        </span>
+                        <span>{t("services.pushHistory.ack", { count: result.ackCount })}</span>
+                        {result.nackCount > 0 ? (
+                          <span className="text-danger">
+                            {t("services.pushHistory.nack", { count: result.nackCount })}
+                          </span>
+                        ) : null}
+                      </div>
+                      {result.nackSummary.map((item) => (
+                        <p key={item.message} className="break-words text-micro text-danger">
+                          {item.message} ({item.count})
+                        </p>
+                      ))}
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <p className="text-meta text-ink-3">{t("services.pushHistory.empty")}</p>
+              )}
+            </section>
+
+            <section
+              id="service-policies"
+              className="flex flex-col gap-2 rounded-panel border border-line bg-panel p-5 shadow-panel"
+            >
               <div>
                 <h3 className="title-section text-ink-1">{t("services.effective.title")}</h3>
                 <p className="mt-1 text-meta text-ink-3">{t("services.effective.hint")}</p>
@@ -721,7 +1146,7 @@ export default function ServicesPage() {
               )}
             </section>
 
-            {/* 删除留在抽屉底部：卡片上那个红色按钮离「点名字看详情」太近，容易误触 */}
+            {/* 删除留在工作台底部：列表卡片上的红色按钮离详情入口太近，容易误触 */}
             {canWrite ? (
               <div className="flex items-center justify-between gap-2 border-t border-line-faint pt-3">
                 <span className="text-micro text-ink-3">{t("services.remove.hint")}</span>
@@ -738,8 +1163,64 @@ export default function ServicesPage() {
               </div>
             ) : null}
           </div>
+        ) : error ? (
+          <div
+            role="alert"
+            className="flex items-center justify-between gap-3 rounded-panel border border-line bg-panel px-5 py-4 text-meta text-danger shadow-panel"
+          >
+            <span>{error}</span>
+            <Button size="small" onClick={refresh}>
+              {t("common.retry")}
+            </Button>
+          </div>
+        ) : (
+          <div className="rounded-panel border border-line bg-panel px-5 py-10 text-center text-meta text-ink-2 shadow-panel">
+            {t("common.loading")}
+          </div>
+        )
+      ) : null}
+
+      <Modal
+        visible={selectedDay !== null}
+        title={selectedDay?.day ?? ""}
+        onCancel={() => setSelectedDay(null)}
+        footer={
+          <div className="flex justify-end">
+            <Button onClick={() => setSelectedDay(null)}>{t("common.close")}</Button>
+          </div>
+        }
+      >
+        {selectedDay ? (
+          <dl className="flex flex-col gap-3">
+            <div className="flex justify-between gap-4">
+              <dt className="text-meta text-ink-3">{t("services.calendar.dailyUptime")}</dt>
+              <dd className="m-0 tnum text-meta text-ink-1">
+                {selectedDay.checkedSec > 0
+                  ? `${((selectedDay.healthySec / selectedDay.checkedSec) * 100).toFixed(2)}%`
+                  : t("services.uptime.none")}
+              </dd>
+            </div>
+            <div className="flex justify-between gap-4">
+              <dt className="text-meta text-ink-3">{t("services.calendar.coverage")}</dt>
+              <dd className="m-0 tnum text-meta text-ink-1">
+                {formatUptime(selectedDay.checkedSec)}
+              </dd>
+            </div>
+            <div className="flex justify-between gap-4">
+              <dt className="text-meta text-ink-3">{t("services.calendar.healthy")}</dt>
+              <dd className="m-0 tnum text-meta text-ink-1">
+                {formatUptime(selectedDay.healthySec)}
+              </dd>
+            </div>
+            {selectedDay.peakInstances > 0 ? (
+              <div className="flex justify-between gap-4">
+                <dt className="text-meta text-ink-3">{t("services.calendar.peak")}</dt>
+                <dd className="m-0 tnum text-meta text-ink-1">{selectedDay.peakInstances}</dd>
+              </div>
+            ) : null}
+          </dl>
         ) : null}
-      </Drawer>
+      </Modal>
 
       {/* 编辑标签与描述：标签是策略目标匹配的依据，改错了目标就变了 */}
       <Modal

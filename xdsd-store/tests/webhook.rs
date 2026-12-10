@@ -667,3 +667,57 @@ async fn delivery_records_list_and_retry() {
         .await
         .expect("delete 失败");
 }
+
+#[tokio::test]
+async fn redis_wake_and_outbox_recovery_are_independent() {
+    let db = testdb::db().await;
+    let _guard = TEST_LOCK.lock().await;
+    let ns = fixture(&db).await;
+    let hook = create_hook(&db, &[]).await;
+    let redis_url = std::env::var("REDIS_URL").expect("测试需要 REDIS_URL");
+    let queue = xdsd_store::redis::webhook_queue::WebhookQueue::connect(&redis_url)
+        .await
+        .expect("连接 Webhook Redis 队列失败");
+
+    let signaled = webhook::enqueue_one(
+        &db,
+        &hook.record.id,
+        &event(EventKind::ConfigUpdated, &ns, Some("signaled")),
+        60,
+    )
+    .await
+    .expect("入队失败");
+    let signaled_id = match signaled {
+        Outcome::Inserted { delivery_id } => delivery_id,
+        Outcome::Merged { .. } => panic!("信号测试应新建投递"),
+    };
+    queue.publish().await.expect("发布 Redis 唤醒失败");
+    assert!(
+        tokio::time::timeout(Duration::from_secs(2), queue.wait(Duration::from_secs(1)))
+            .await
+            .expect("等待 Redis 唤醒超时")
+            .expect("读取 Redis 唤醒失败"),
+        "发布信号后消费者应被唤醒"
+    );
+    let claimed = claim_own(&db, &hook.record.id).await;
+    assert_eq!(claimed.id, signaled_id, "唤醒后仍以 PostgreSQL outbox 领取");
+
+    // Redis 信号缺失时，pending 记录仍可由 outbox 对账领取。
+    let unsignaled = webhook::enqueue_one(
+        &db,
+        &hook.record.id,
+        &event(EventKind::ConfigUpdated, &ns, Some("unsignaled")),
+        60,
+    )
+    .await
+    .expect("入队失败");
+    let unsignaled_id = match unsignaled {
+        Outcome::Inserted { delivery_id } => delivery_id,
+        Outcome::Merged { .. } => panic!("对账测试应新建投递"),
+    };
+    let claimed = claim_own(&db, &hook.record.id).await;
+    assert_eq!(
+        claimed.id, unsignaled_id,
+        "没有 Redis 信号也能从 outbox 恢复"
+    );
+}

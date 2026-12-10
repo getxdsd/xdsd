@@ -1,7 +1,8 @@
 //! Redis：注册活性层与变更事件。键由 `keys` 统一构造，脚本放在 `scripts`。
 //!
-//! 两条事件流各管一件事、互不复用：`events` 是注册变更（驱动快照重建），
-//! `config_events` 是配置变更（驱动配置订阅推送）。
+//! 事件流各管一件事、互不复用：`events` 是注册变更（驱动快照重建），
+//! `config_events` 是配置变更（驱动配置订阅推送），`webhook_queue` 是
+//! PostgreSQL outbox 的跨进程唤醒信号。
 
 pub mod config_events;
 pub mod events;
@@ -12,6 +13,7 @@ pub mod purge;
 pub mod rate_limit;
 pub mod registry;
 pub mod snapshot;
+pub mod webhook_queue;
 
 /// Redis 往返耗时的上报钩子。
 ///

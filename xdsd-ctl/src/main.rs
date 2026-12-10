@@ -389,6 +389,15 @@ async fn run(database_url: String, redis_url: String, ui_enabled: bool, hosts: H
             None
         }
     };
+    let webhook_queue = match xdsd_store::redis::webhook_queue::WebhookQueue::connect(&redis_url)
+        .await
+    {
+        Ok(queue) => Some(Arc::new(queue)),
+        Err(err) => {
+            warn!(error = %err, "Webhook Redis 唤醒队列连接失败，将仅使用 PostgreSQL outbox 对账");
+            None
+        }
+    };
 
     let mut ctx = http::Ctx::new(
         hosts,
@@ -399,6 +408,7 @@ async fn run(database_url: String, redis_url: String, ui_enabled: bool, hosts: H
         Some(hub.clone()),
         signals.clone(),
         Some(registry.clone()),
+        webhook_queue,
     )
     .with_ui(ui_enabled);
     if let Some(limiter) = rate_limit {

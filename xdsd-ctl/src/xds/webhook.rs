@@ -4,7 +4,7 @@
 //! - **触发方**（管理写接口、可用性记账、删除作业、登录限速）只调
 //!   [`Notifier::notify`] 一族：查订阅者（空间级 + 全局）→ 硬限流 →
 //!   入 outbox。全程「尽力而为」，任何失败只记日志——管理写路径不能
-//!   因为通知对端慢而变慢。入队成功即唤醒投递循环，新事件不等轮询。
+//!   因为通知对端慢而变慢。入队成功后通过 Redis Stream 唤醒所有进程中的投递 worker。
 //! - **冷却窗口**在 outbox 层（见 `xdsd_store::webhook::enqueue_one`）：
 //!   窗口长度取自各 hook 的定义 YAML（`cooldown_secs`），窗口内重复事件
 //!   不新建投递，`occurrences` 累加。
@@ -13,10 +13,10 @@
 //!
 //! 投递传输用**系统 curl**（不经 shell，参数逐个进数组）：每 hook 独立的
 //! 「跟随重定向 + 次数限制」是 curl 的现成参数；页面「复制命令」导出的
-//! 与服务端执行的是同一份定义，排障零歧义。投递循环**事件驱动 + 兜底
-//! 轮询**：入队唤醒立即领取；兜底节奏取退避基数（重试到点、进程恢复、
-//! 多实例场景都靠它），空转一次索引查询的成本可忽略。逐条并发投递；
-//! 失败按指数退避重试，超过尝试上限标 `failed`。
+//! 与服务端执行的是同一份定义，排障零歧义。投递循环由 Redis Stream 跨进程
+//! 唤醒，PostgreSQL outbox 仍是权威队列；失败重试按 `next_attempt_at`
+//! 定时，低频对账负责 Redis 信号缺失和进程恢复。逐条并发投递；失败按指数
+//! 退避重试，超过尝试上限标 `failed`。
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -43,9 +43,14 @@ const LIMIT_WINDOW: Duration = Duration::from_secs(60);
 /// 首次失败后的退避基数；第 n 次失败后等 `BASE * 2^(n-1)` 秒。
 pub const BACKOFF_BASE_SECS: i64 = 5;
 
-/// 投递循环的兜底轮询节奏。与退避基数一致：失败重试的最早到期时间
-/// 就是 BASE 秒后，轮询保证重试不被落下；新入队的走唤醒，不等这里。
-pub const POLL_INTERVAL: Duration = Duration::from_secs(BACKOFF_BASE_SECS as u64);
+/// 兜底检查其他进程写入队列的最大间隔；本进程入队和失败重试都走唤醒。
+const RESCUE_POLL_INTERVAL: Duration = Duration::from_secs(60);
+/// 另一 worker 暂时锁住到期行时，避免立即重复查询。
+const CLAIM_BUSY_RETRY_INTERVAL: Duration = Duration::from_secs(1);
+/// Redis 消费循环故障后的重连间隔。
+const QUEUE_RETRY_INTERVAL: Duration = Duration::from_secs(5);
+/// Stream 只是唤醒优化，Redis 不可用不能拖慢产生 webhook 的管理写请求。
+const QUEUE_PUBLISH_TIMEOUT: Duration = Duration::from_millis(250);
 
 struct LimitState {
     window_start: std::time::Instant,
@@ -56,17 +61,36 @@ pub struct Notifier {
     db: Db,
     metrics: Arc<Metrics>,
     limits: Mutex<HashMap<String, LimitState>>,
+    queue: Option<Arc<xdsd_store::redis::webhook_queue::WebhookQueue>>,
     /// 入队唤醒。投递循环睡在它上面，事件到了立即领取，平时不空转。
     wake: Arc<Notify>,
 }
 
 impl Notifier {
-    pub fn new(db: Db, metrics: Arc<Metrics>) -> Self {
+    pub fn new(
+        db: Db,
+        metrics: Arc<Metrics>,
+        queue: Option<Arc<xdsd_store::redis::webhook_queue::WebhookQueue>>,
+    ) -> Self {
         Self {
             db,
             metrics,
             limits: Mutex::new(HashMap::new()),
+            queue,
             wake: Arc::new(Notify::new()),
+        }
+    }
+
+    /// 手动重试等已提交的 outbox 更新可唤醒本进程 worker。
+    pub fn wake(&self) {
+        self.wake.notify_one();
+    }
+
+    /// 手动操作后唤醒所有进程的投递 worker；Redis 不可用时退回本进程唤醒。
+    pub async fn wake_all(&self) {
+        self.wake();
+        if let Some(queue) = &self.queue {
+            let _ = tokio::time::timeout(QUEUE_PUBLISH_TIMEOUT, queue.publish()).await;
         }
     }
 
@@ -180,6 +204,7 @@ impl Notifier {
             .map(|def| def.default_cooldown_secs)
             .unwrap_or(DEFAULT_WINDOW_SECS);
 
+        let mut inserted_any = false;
         for subscriber in subscribers {
             // 定义解析失败/未配置 URL 的 hook 跳过：配置坏了不该投垃圾请求
             let config = match HookConfig::parse(&subscriber.definition, default_cooldown) {
@@ -212,9 +237,7 @@ impl Notifier {
                         event = event.kind.as_str(),
                         "webhook 已入队"
                     );
-                    // 唤醒投递循环：notify_one 在无等待者时会存一个许可，
-                    // 循环睡醒一次领走全部到期项，多事件也不丢
-                    self.wake.notify_one();
+                    inserted_any = true;
                 }
                 Ok(store::Outcome::Merged { occurrences, .. }) => {
                     tracing::debug!(
@@ -228,6 +251,22 @@ impl Notifier {
                     tracing::warn!(error = %err, webhook = %subscriber.name, "webhook 入队失败");
                 }
             }
+        }
+        if inserted_any {
+            if let Some(queue) = &self.queue {
+                match tokio::time::timeout(QUEUE_PUBLISH_TIMEOUT, queue.publish()).await {
+                    Ok(Ok(())) => {}
+                    Ok(Err(err)) => tracing::warn!(
+                        error = %err,
+                        "发布 webhook Redis 唤醒信号失败，等待 outbox 对账"
+                    ),
+                    Err(_) => {
+                        tracing::warn!("发布 webhook Redis 唤醒信号超时，等待 outbox 对账")
+                    }
+                }
+            }
+            // 一个业务事件只需发一次唤醒信号，所有新建投递由批量领取处理。
+            self.wake.notify_one();
         }
     }
 
@@ -250,30 +289,61 @@ impl Notifier {
         true
     }
 
-    /// 后台投递循环。事件驱动 + 兜底轮询（见模块注释），进程退出由
-    /// main 的任务监督处理，这里只管干活。
+    /// 后台投递循环：Redis Stream 唤醒，重试按数据库到期时间调度，并低频
+    /// 对账以覆盖 Redis 信号丢失、进程重启和跨进程竞态。
     pub async fn run(self: Arc<Self>) {
-        let mut ticker = tokio::time::interval(POLL_INTERVAL);
-        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        ticker.tick().await; // 首个 tick 立即返回，跳过
+        if let Some(queue) = &self.queue {
+            let queue = Arc::clone(queue);
+            let wake = Arc::clone(&self.wake);
+            tokio::spawn(async move {
+                loop {
+                    match queue.wait(RESCUE_POLL_INTERVAL).await {
+                        Ok(true) => wake.notify_one(),
+                        Ok(false) => {}
+                        Err(err) => {
+                            tracing::warn!(error = %err, "读取 webhook Redis 唤醒队列失败");
+                            tokio::time::sleep(QUEUE_RETRY_INTERVAL).await;
+                        }
+                    }
+                }
+            });
+        }
+
         loop {
-            tokio::select! {
-                _ = ticker.tick() => {}
-                _ = self.wake.notified() => {}
-            }
             let due = match store::claim_due(&self.db, 50).await {
                 Ok(due) => due,
                 Err(err) => {
-                    tracing::warn!(error = %err, "领取 webhook 投递失败，下一轮重试");
+                    tracing::warn!(error = %err, "领取 webhook 投递失败");
+                    self.wait_for_work(RESCUE_POLL_INTERVAL).await;
                     continue;
                 }
             };
-            for delivery in due {
-                let this = Arc::clone(&self);
-                tokio::spawn(async move {
-                    this.deliver(delivery).await;
-                });
+            if !due.is_empty() {
+                for delivery in due {
+                    let this = Arc::clone(&self);
+                    tokio::spawn(async move {
+                        this.deliver(delivery).await;
+                    });
+                }
+                // 立即继续领取下一批；不必等兜底定时器才处理积压。
+                continue;
             }
+
+            let wait = match store::next_due_in_secs(&self.db).await {
+                Ok(seconds) => claim_wait_duration(seconds),
+                Err(err) => {
+                    tracing::warn!(error = %err, "查询下次 webhook 投递时间失败");
+                    RESCUE_POLL_INTERVAL
+                }
+            };
+            self.wait_for_work(wait).await;
+        }
+    }
+
+    async fn wait_for_work(&self, timeout: Duration) {
+        tokio::select! {
+            _ = tokio::time::sleep(timeout) => {}
+            _ = self.wake.notified() => {}
         }
     }
 
@@ -297,6 +367,7 @@ impl Notifier {
                     .webhook_deliveries
                     .get_or_create(&WebhookResultLabels { result: "failed" })
                     .inc();
+                self.wake.notify_one();
                 return;
             }
         };
@@ -324,6 +395,7 @@ impl Notifier {
                         result: "delivered",
                     })
                     .inc();
+                self.wake.notify_one();
             }
             CurlOutcome::Rejected { code, message } => {
                 // HTTP 拒绝（4xx/5xx、超时、连不上）按退避重试
@@ -351,10 +423,11 @@ impl Notifier {
                 .webhook_deliveries
                 .get_or_create(&WebhookResultLabels { result: "failed" })
                 .inc();
+            self.wake.notify_one();
             return;
         }
         let backoff = BACKOFF_BASE_SECS << (delivery.attempts - 1);
-        let _ = store::record_result(
+        if let Err(err) = store::record_result(
             &self.db,
             &delivery.id,
             false,
@@ -362,7 +435,22 @@ impl Notifier {
             http_code,
             Some(backoff),
         )
-        .await;
+        .await
+        {
+            tracing::warn!(error = %err, delivery = %delivery.id, "回写 webhook 重试时间失败");
+        }
+        // 让调度循环读取持久化的 next_attempt_at，并等到准确的重试时间。
+        self.wake.notify_one();
+    }
+}
+
+fn claim_wait_duration(next_due_in_secs: Option<i64>) -> Duration {
+    match next_due_in_secs {
+        Some(seconds) if seconds > 0 => {
+            Duration::from_secs(seconds as u64).min(RESCUE_POLL_INTERVAL)
+        }
+        Some(_) => CLAIM_BUSY_RETRY_INTERVAL,
+        None => RESCUE_POLL_INTERVAL,
     }
 }
 
@@ -474,6 +562,20 @@ fn unix_secs() -> i64 {
         .duration_since(std::time::UNIX_EPOCH)
         .expect("系统时间异常")
         .as_secs() as i64
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn queue_wait_tracks_due_time_and_caps_rescue_interval() {
+        assert_eq!(claim_wait_duration(Some(5)), Duration::from_secs(5));
+        assert_eq!(claim_wait_duration(Some(120)), RESCUE_POLL_INTERVAL);
+        assert_eq!(claim_wait_duration(None), RESCUE_POLL_INTERVAL);
+        assert_eq!(claim_wait_duration(Some(0)), CLAIM_BUSY_RETRY_INTERVAL);
+        assert_eq!(claim_wait_duration(Some(-1)), CLAIM_BUSY_RETRY_INTERVAL);
+    }
 }
 
 /// 模拟发送：走真实 curl 路径（库里已保存的定义 + 事件样例上下文），

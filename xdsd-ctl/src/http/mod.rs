@@ -12,6 +12,7 @@ pub mod badge;
 pub mod cli;
 pub mod combined;
 pub mod configs;
+pub mod dashboard;
 pub mod etag;
 pub mod gray;
 pub mod instance_events;
@@ -25,6 +26,7 @@ pub mod secrets;
 pub mod server;
 pub mod settings;
 pub mod stats;
+pub mod timeline;
 pub mod tokens;
 pub mod ui;
 pub mod users;
@@ -111,6 +113,7 @@ impl Ctx {
         hub: Option<Arc<crate::xds::Hub>>,
         signals: Arc<crate::xds::Signals>,
         instance_registry: Option<Arc<tokio::sync::Mutex<xdsd_store::redis::registry::Registry>>>,
+        webhook_queue: Option<Arc<xdsd_store::redis::webhook_queue::WebhookQueue>>,
     ) -> Self {
         let mut registry = Registry::default();
         let build_info = Gauge::<i64, AtomicI64>::default();
@@ -134,7 +137,11 @@ impl Ctx {
         let online = Arc::new(ws::Online::new(events.clone()));
 
         // Webhook 通知器：触发点拿它入队，后台投递任务从 ctx 拿引用跑循环
-        let webhooks = Arc::new(crate::xds::Notifier::new(db.clone(), metrics.clone()));
+        let webhooks = Arc::new(crate::xds::Notifier::new(
+            db.clone(),
+            metrics.clone(),
+            webhook_queue,
+        ));
 
         Self {
             ready: Arc::new(AtomicBool::new(false)),

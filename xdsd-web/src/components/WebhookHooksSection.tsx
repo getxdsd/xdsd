@@ -952,7 +952,7 @@ export default function WebhookHooksSection() {
       title: "",
       dataIndex: "id",
       render: (_: unknown, record: WebhookDeliveryView) =>
-        record.status === "delivered" ? null : (
+        record.status === "failed" ? (
           <Button
             size="mini"
             type="text"
@@ -965,7 +965,7 @@ export default function WebhookHooksSection() {
           >
             {t("webhookHooks.retry")}
           </Button>
-        ),
+        ) : null,
     },
   ];
 

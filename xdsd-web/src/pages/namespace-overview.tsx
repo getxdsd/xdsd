@@ -1,9 +1,9 @@
 /**
- * 空间概览：空间信息 + 成员 + 数据面令牌
+ * 空间内页：概览 / 成员与凭据 / 活动与诊断共用这个组件，按路径最后一段切换区块。
  *
- * 三块内容的权限面各不相同（`namespace` / `member` / `token`），所以**不按页面判权限**：
- * 能进这个空间就能看这一页（见 `iam.ts` 里 `PAGE_OBJECT.overview = null`），
- * 每块自己判断该不该出现、能不能改。非管理员看不到令牌整块，而不是看到一片 404。
+ * 各块内容的权限面各不相同（`namespace` / `member` / `token` / `instance`），所以
+ * **不按页面判权限**：能进这个空间就能看这一页（见 `iam.ts` 里 `PAGE_OBJECT.overview = null`），
+ * 每块自己判断该不该出现、能不能改。没有对应权限的区块直接不渲染，而不是显示 404。
  *
  * 空间信息取自 `useNamespaces()` 的缓存：后端**没有** `GET /namespaces/{id}`，
  * 列表里的 `NamespaceView` 已经是全部字段，按 id 找出来即可，不必多打一次接口。
@@ -26,7 +26,7 @@ import {
 } from "@arco-design/web-react";
 import { IconCopy, IconEdit, IconPlus, IconRefresh } from "@arco-design/web-react/icon";
 import { type ReactNode, useCallback, useEffect, useState } from "react";
-import { useParams } from "react-router";
+import { useLocation, useNavigate, useParams } from "react-router";
 
 import type {
   AddMemberRequest,
@@ -43,10 +43,11 @@ import type {
   RoleView,
   SetRolesRequest,
   StatsView,
+  TimelineResponse,
 } from "#/bindings";
+import EditNamespaceDialog from "@/components/EditNamespaceDialog";
 import NoneValue from "@/components/NoneValue";
 import PageShell from "@/components/PageShell";
-import EditNamespaceDialog from "@/components/EditNamespaceDialog";
 import RoleManager from "@/components/RoleManager";
 import { useNamespaces } from "@/hooks/useNamespaces";
 import { type MessageKey, useI18n } from "@/i18n";
@@ -113,6 +114,33 @@ function formatStamp(value: string | null): string | null {
   const time = new Date(value);
   if (Number.isNaN(time.getTime())) return value;
   return time.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+}
+
+function defaultTimelineRange() {
+  const to = new Date();
+  const from = new Date(to);
+  from.setUTCDate(from.getUTCDate() - 29);
+  return {
+    from: from.toISOString().slice(0, 10),
+    to: to.toISOString().slice(0, 10),
+  };
+}
+
+function nackSummaryItems(value: unknown): Array<{ message: string; count: number }> {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((item) => {
+    if (
+      typeof item === "object" &&
+      item !== null &&
+      "message" in item &&
+      typeof item.message === "string" &&
+      "count" in item &&
+      typeof item.count === "number"
+    ) {
+      return [{ message: item.message, count: item.count }];
+    }
+    return [];
+  });
 }
 
 /** 20px 状态标签：与空间列表同款（圆点承担语义色，文字保持中性） */
@@ -203,6 +231,12 @@ function SectionError({ message, onRetry }: { message: string; onRetry: () => vo
 
 export default function NamespaceOverviewPage() {
   const { nsId = "" } = useParams();
+  const { pathname } = useLocation();
+  const navigate = useNavigate();
+  const section = pathname.split("/").at(-1) ?? "overview";
+  const showOverview = section === "overview";
+  const showActivity = section === "activity";
+  const showAccess = section === "access";
   const { t } = useI18n();
   const { namespaces, refresh: refreshNamespaces } = useNamespaces();
   const permissions = useRuntimeStore((state) => state.permissions);
@@ -215,29 +249,35 @@ export default function NamespaceOverviewPage() {
   const canReadTokens = can(permissions, nsId, "token", "read");
   const canWriteTokens = can(permissions, nsId, "token", "write");
 
-  // === 成员 ===
-  /** 自定义角色管理弹窗 */
-  /** 推送回执明细：哪个版本被谁拒了、为什么 */
-  const [pushResults, setPushResults] = useState<PushResultView[] | null>(null);
-  const [managingRoles, setManagingRoles] = useState(false);
+  // === 概览 ===
   /** 正在编辑的空间；`null` = 弹窗关闭 */
   const [editingTarget, setEditingTarget] = useState<NamespaceView | null>(null);
+  // 运行状况：内存指标的空间切片（没有落库，所以是「自控制面启动以来」）
+  const [stats, setStats] = useState<StatsView | null>(null);
+
+  // === 活动与诊断 ===
+  const [timeline, setTimeline] = useState<TimelineResponse | null>(null);
+  const [timelineError, setTimelineError] = useState<string | null>(null);
+  const [timelineLoading, setTimelineLoading] = useState(false);
+  const [timelineRange, setTimelineRange] = useState(defaultTimelineRange);
+  const [pushResults, setPushResults] = useState<PushResultView[] | null>(null);
+
+  // === 成员 ===
+  /** 自定义角色管理弹窗 */
+  const [managingRoles, setManagingRoles] = useState(false);
   const [members, setMembers] = useState<MemberView[] | null>(null);
   const [membersError, setMembersError] = useState<string | null>(null);
   const [addingMember, setAddingMember] = useState(false);
   const [memberSubmitting, setMemberSubmitting] = useState(false);
   const [memberForm] = Form.useForm<AddMemberRequest>();
-
-  /** 改角色：目标成员 + 勾选的角色集合（提交即最终态） */
   /** 可分配的角色：内置 + 本空间自定义。来源是接口，不是写死的三个 */
   const [assignableRoles, setAssignableRoles] = useState<RoleView[] | null>(null);
+  /** 改角色：目标成员 + 勾选的角色集合（提交即最终态） */
   const [roleTarget, setRoleTarget] = useState<MemberView | null>(null);
   const [roleSelection, setRoleSelection] = useState<string[]>([]);
   const [roleSubmitting, setRoleSubmitting] = useState(false);
 
   // === 令牌 ===
-  // 运行状况：内存指标的空间切片（没有落库，所以是「自控制面启动以来」）
-  const [stats, setStats] = useState<StatsView | null>(null);
   const [tokens, setTokens] = useState<ProxyTokenView[] | null>(null);
   const [tokensError, setTokensError] = useState<string | null>(null);
   const [issuing, setIssuing] = useState(false);
@@ -246,6 +286,35 @@ export default function NamespaceOverviewPage() {
   const [issued, setIssued] = useState<IssueProxyTokenResponse | null>(null);
   const [tokenForm] = Form.useForm<{ name: string; expiresAt?: unknown }>();
 
+  const loadTimeline = useCallback(
+    async (cursor?: string, append = false) => {
+      setTimelineError(null);
+      setTimelineLoading(true);
+      try {
+        const params = new URLSearchParams({
+          from: `${timelineRange.from}T00:00:00Z`,
+          to: `${timelineRange.to}T23:59:59.999999Z`,
+          limit: "50",
+        });
+        if (cursor) params.set("cursor", cursor);
+        const payload = await getJson<TimelineResponse>(
+          `${API_PREFIX}/namespaces/${nsId}/timeline?${params.toString()}`,
+        );
+        setTimeline((current) =>
+          append && current
+            ? { ...payload, events: [...current.events, ...payload.events] }
+            : payload,
+        );
+      } catch (err) {
+        setTimelineError(errorMessage(err));
+        if (!append) setTimeline(null);
+      } finally {
+        setTimelineLoading(false);
+      }
+    },
+    [nsId, timelineRange],
+  );
+
   const loadPushResults = useCallback(async () => {
     try {
       const payload = await getJson<PushResultListResponse>(
@@ -253,7 +322,6 @@ export default function NamespaceOverviewPage() {
       );
       setPushResults(payload.results);
     } catch {
-      // 回执是排障辅助，拿不到不影响这一页主干
       setPushResults([]);
     }
   }, [nsId]);
@@ -302,12 +370,28 @@ export default function NamespaceOverviewPage() {
   }, [canReadTokens, nsId]);
 
   useEffect(() => {
-    void loadMembers();
-    void loadTokens();
-    void loadStats();
-    void loadRoles();
-    void loadPushResults();
-  }, [loadMembers, loadTokens, loadStats, loadRoles, loadPushResults]);
+    if (showOverview || showActivity) void loadStats();
+    if (showActivity) {
+      void loadTimeline();
+      void loadPushResults();
+    }
+    if (showAccess) {
+      void loadMembers();
+      void loadTokens();
+      if (canReadMembers) void loadRoles();
+    }
+  }, [
+    canReadMembers,
+    loadMembers,
+    loadTimeline,
+    loadPushResults,
+    loadRoles,
+    loadStats,
+    loadTokens,
+    showAccess,
+    showActivity,
+    showOverview,
+  ]);
 
   // 推送回执的汇总：成功率只在有回执时才算，别把 0/0 显示成 0%
   const pushAcked = stats ? stats.push.reduce((sum, item) => sum + item.acked, 0) : 0;
@@ -624,325 +708,533 @@ export default function NamespaceOverviewPage() {
 
   return (
     <PageShell
-      title={namespace.name}
+      title={
+        showOverview
+          ? namespace.name
+          : `${namespace.name} · ${t(showAccess ? "nav.page.access" : "nav.page.activity")}`
+      }
       description={t("nsOverview.description")}
       actions={
-        <Button
-          icon={<IconRefresh />}
-          size="small"
-          aria-label={t("common.refresh")}
-          onClick={() => {
-            void refreshNamespaces();
-            void loadMembers();
-            void loadTokens();
-            void loadStats();
-          }}
-        />
+        <div className="flex items-center gap-2">
+          <Button size="small" onClick={() => navigate(`/namespace/${nsId}/integrate`)}>
+            {t("integration.open")}
+          </Button>
+          <Button
+            icon={<IconRefresh />}
+            size="small"
+            aria-label={t("common.refresh")}
+            onClick={() => {
+              void refreshNamespaces();
+              if (showOverview || showActivity) void loadStats();
+              if (showActivity) {
+                void loadTimeline();
+                void loadPushResults();
+              }
+              if (showAccess) {
+                void loadMembers();
+                void loadTokens();
+                if (canReadMembers) void loadRoles();
+              }
+            }}
+          />
+        </div>
       }
     >
-      {/* 空间信息：字段全都来自列表接口，没有单独的详情接口 */}
-      {/*
+      <div hidden={!showOverview} className="flex flex-col gap-5">
+        {/* 空间信息：字段全都来自列表接口，没有单独的详情接口 */}
+        {/*
         改名两处都能进：列表页是系统管理员的视角（按行批量处理），这里是空间内
         管理员的视角（进来之后顺手改，不必退回列表再找一次）。
         两处共用一个弹窗组件，风险提示只有一份。
       */}
-      <Section
-        title={t("nsOverview.info.title")}
-        actions={
-          canEdit ? (
-            <Button size="small" icon={<IconEdit />} onClick={() => setEditingTarget(namespace)}>
-              {t("nsEdit.action")}
-            </Button>
-          ) : null
-        }
-      >
-        <dl className="grid grid-cols-2 gap-x-6 gap-y-3 px-5 py-4 md:grid-cols-3">
-          <div className="flex flex-col gap-0.5">
-            <dt className="text-micro text-ink-3">{t("nsOverview.info.id")}</dt>
-            <dd className="font-mono text-meta text-ink-2 break-all">{namespace.id}</dd>
-          </div>
-          <div className="flex flex-col gap-0.5">
-            <dt className="text-micro text-ink-3">{t("nsOverview.info.status")}</dt>
-            <dd className="text-body text-ink-1">
-              {namespace.status}
-              {namespace.isDefault ? (
-                <span className="ml-2">
-                  <Pill tone="ok">{t("nsOverview.info.default")}</Pill>
-                </span>
-              ) : null}
-            </dd>
-          </div>
-          <div className="flex flex-col gap-0.5">
-            <dt className="text-micro text-ink-3">{t("nsOverview.info.selector")}</dt>
-            <dd className="text-meta text-ink-2">
-              {namespace.selector ? (
-                <span className="font-mono">{namespace.selector}</span>
-              ) : (
-                <NoneValue />
-              )}
-            </dd>
-            <p className="text-micro text-ink-3">{t("nsOverview.info.selector.hint")}</p>
-          </div>
-          <div className="flex flex-col gap-0.5">
-            <dt className="text-micro text-ink-3">{t("nsOverview.info.version")}</dt>
-            <dd className="text-meta text-ink-2 tnum" title={String(namespace.version)}>
-              {namespace.version}
-            </dd>
-          </div>
-          <div className="flex flex-col gap-0.5">
-            <dt className="text-micro text-ink-3">{t("nsOverview.info.push")}</dt>
-            <dd>
-              {namespace.pushPaused ? (
-                <Pill tone="warn">{t("nsOverview.info.push.paused")}</Pill>
-              ) : (
-                <Pill tone="ok">{t("nsOverview.info.push.open")}</Pill>
-              )}
-            </dd>
-          </div>
-        </dl>
-      </Section>
-
-      {/* 运行状况：全部来自控制面内存，重启即清零，所以只报「自启动以来」 */}
-      <Section
-        title={t("nsOverview.stats.title")}
-        hint={t("nsOverview.stats.hint", { uptime: formatUptime(stats?.uptimeSecs ?? 0) })}
-      >
-        {stats === null ? (
-          <p className="px-5 py-6 text-center text-meta text-ink-3">{t("common.loading")}</p>
-        ) : (
-          <div className="flex flex-col gap-4 px-5 py-4">
-            <div className="flex flex-wrap gap-x-8 gap-y-3">
-              <div className="flex flex-col gap-0.5">
-                <span className="text-micro text-ink-3">{t("nsOverview.stats.push")}</span>
-                <span className="text-body text-ink-1 tnum">
-                  {pushTotal === 0
-                    ? t("nsOverview.stats.push.none")
-                    : t("nsOverview.stats.push.rate", {
-                        rate: Math.round((pushAcked / pushTotal) * 100),
-                        acked: pushAcked,
-                        nacked: pushTotal - pushAcked,
-                      })}
-                </span>
-              </div>
-              <div className="flex flex-col gap-0.5">
-                <span className="text-micro text-ink-3">{t("nsOverview.stats.errors")}</span>
-                <span className="text-body text-ink-1 tnum">
-                  {stats.errors.length === 0
-                    ? t("nsOverview.stats.errors.none")
-                    : t("nsOverview.stats.errors.count", { count: errorTotal })}
-                </span>
-              </div>
-              <div className="flex flex-col gap-0.5">
-                <span className="text-micro text-ink-3">{t("nsOverview.stats.quality")}</span>
-                <span className="text-body text-ink-1 tnum">
-                  {qualityTotal === 0
-                    ? t("nsOverview.stats.quality.none")
-                    : t("nsOverview.stats.quality.count", { count: qualityTotal })}
-                </span>
-              </div>
-            </div>
-
-            {stats.errors.length > 0 ? (
-              <ul className="flex flex-col gap-1">
-                {stats.errors.slice(0, 5).map((item) => (
-                  <li
-                    key={`${item.kind}:${item.code}:${item.op}`}
-                    className="flex flex-wrap items-center justify-between gap-2 rounded-control bg-subtle px-3 py-1.5"
-                  >
-                    <span className="font-mono text-micro text-ink-2">
-                      {item.kind} · {item.code}
-                      <span className="ml-2 text-ink-3">{item.op}</span>
-                    </span>
-                    <span className="text-micro text-ink-3 tnum">
-                      {t("nsOverview.stats.errorLine", {
-                        count: item.count,
-                        ago: formatAgo(item.lastSeenSecs),
-                      })}
-                    </span>
-                  </li>
-                ))}
-              </ul>
-            ) : null}
-
-            {stats.push.length > 0 ? (
-              <ul className="flex flex-wrap gap-2">
-                {stats.push.map((item) => (
-                  <li
-                    key={`${item.namespaceId}:${item.kind}`}
-                    className="rounded-control bg-subtle px-3 py-1.5 text-micro text-ink-2"
-                  >
-                    <span className="font-mono">{item.kind}</span>
-                    <span className="ml-2 tnum text-ink-3">
-                      ack {item.acked} / nack {item.nacked}
-                    </span>
-                  </li>
-                ))}
-              </ul>
-            ) : null}
-
-            {stats.quality.length > 0 ? (
-              <ul className="flex flex-wrap gap-2">
-                {stats.quality.map((item) => {
-                  const label = QUALITY_LABEL[item.kind];
-                  return (
-                    <li
-                      key={`${item.namespaceId}:${item.kind}`}
-                      className="rounded-control bg-subtle px-3 py-1.5 text-micro text-ink-2"
-                    >
-                      <span>{label ? t(label) : item.kind}</span>
-                      <span className="ml-2 tnum text-ink-3">
-                        {t("nsOverview.stats.quality.count", { count: item.count })}
-                      </span>
-                    </li>
-                  );
-                })}
-              </ul>
-            ) : null}
-          </div>
-        )}
-      </Section>
-
-      {/* 推送回执：运行状况只给总量，这里按版本看「谁没收下、为什么」 */}
-      <Section
-        title={`${t("push.title")}${pushResults ? ` · ${pushResults.length}` : ""}`}
-        hint={t("push.hint")}
-        actions={
-          <Button
-            size="small"
-            icon={<IconRefresh />}
-            aria-label={t("common.refresh")}
-            onClick={() => void loadPushResults()}
-          />
-        }
-      >
-        {pushResults === null ? (
-          <p className="px-5 py-6 text-center text-meta text-ink-3">{t("common.loading")}</p>
-        ) : pushResults.length === 0 ? (
-          <p className="px-5 py-8 text-center text-meta text-ink-3">{t("push.empty")}</p>
-        ) : (
-          <div className="flex flex-col">
-            {pushResults.map((row) => (
-              <div
-                key={row.version}
-                className="flex flex-col gap-1 border-b border-line-faint px-5 py-2.5 last:border-b-0"
-              >
-                <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1">
-                  <span className="text-micro text-ink-3">{t("push.col.version")}</span>
-                  <span className="tnum text-meta text-ink-1" title={String(row.version)}>
-                    {formatMicros(row.version)}
-                  </span>
-                  <span className="text-micro text-ink-3">
-                    {t("push.col.ack")}{" "}
-                    <span className="tnum text-meta text-ok">{row.ackCount}</span>
-                  </span>
-                  <span className="text-micro text-ink-3">
-                    {t("push.col.nack")}{" "}
-                    <span
-                      className={`tnum text-meta ${row.nackCount > 0 ? "text-danger" : "text-ink-2"}`}
-                    >
-                      {row.nackCount}
-                    </span>
-                  </span>
-                  <span className="ml-auto text-micro text-ink-3 tnum">
-                    {formatStamp(row.updatedAt)}
-                  </span>
-                </div>
-                {row.nackSummary.length > 0 ? (
-                  <ul className="flex flex-col gap-0.5 pl-1">
-                    {row.nackSummary.slice(0, 3).map((item) => (
-                      <li
-                        key={item.message}
-                        className="flex items-baseline gap-2 text-micro text-ink-2"
-                      >
-                        <span className="shrink-0 rounded-tag bg-danger-soft px-1 text-danger tnum">
-                          {item.count}
-                        </span>
-                        <span className="font-mono break-all">{item.message}</span>
-                      </li>
-                    ))}
-                  </ul>
-                ) : null}
-              </div>
-            ))}
-          </div>
-        )}
-      </Section>
-
-      {/* 成员 */}
-      <Section
-        title={`${t("members.title")}${members ? ` · ${members.length}` : ""}`}
-        hint={t("members.hint")}
-        actions={
-          // 看角色只需要读权限；加人另判写权限——把两者绑在同一个开关上，
-          // 只读的人连「他为什么进不来」都查不了
-          canReadMembers ? (
-            <>
-              <Button size="small" onClick={() => setManagingRoles(true)}>
-                {t("roles.manage")}
-              </Button>
-              {canWriteMembers ? (
-                <Button size="small" type="primary" icon={<IconPlus />} onClick={openAddMember}>
-                  {t("members.add")}
-                </Button>
-              ) : null}
-            </>
-          ) : null
-        }
-      >
-        {membersError ? (
-          <SectionError message={membersError} onRetry={() => void loadMembers()} />
-        ) : null}
-        <Table
-          rowKey="userId"
-          size="small"
-          border={false}
-          pagination={false}
-          data={members ?? []}
-          columns={memberColumns}
-          noDataElement={
-            members === null ? (
-              <p className="px-5 py-8 text-center text-meta text-ink-3">{t("common.loading")}</p>
-            ) : (
-              <p className="px-5 py-8 text-center text-meta text-ink-3">{t("members.empty")}</p>
-            )
-          }
-        />
-      </Section>
-
-      {/* 令牌：非管理员直接不显示整块（矩阵里 token 只授 admin） */}
-      {canReadTokens ? (
         <Section
-          title={`${t("tokens.title")}${tokens ? ` · ${tokens.length}` : ""}`}
-          hint={t("tokens.hint")}
+          title={t("nsOverview.info.title")}
           actions={
-            canWriteTokens ? (
-              <Button size="small" type="primary" icon={<IconPlus />} onClick={openIssue}>
-                {t("tokens.issue")}
+            canEdit ? (
+              <Button size="small" icon={<IconEdit />} onClick={() => setEditingTarget(namespace)}>
+                {t("nsEdit.action")}
               </Button>
             ) : null
           }
         >
-          {tokensError ? (
-            <SectionError message={tokensError} onRetry={() => void loadTokens()} />
-          ) : null}
-          <Table
-            rowKey="id"
-            size="small"
-            border={false}
-            pagination={false}
-            data={tokens ?? []}
-            columns={tokenColumns}
-            scroll={{ x: 900 }}
-            noDataElement={
-              tokens === null ? (
-                <p className="px-5 py-8 text-center text-meta text-ink-3">{t("common.loading")}</p>
-              ) : (
-                <p className="px-5 py-8 text-center text-meta text-ink-3">{t("tokens.empty")}</p>
-              )
-            }
-          />
+          <dl className="grid grid-cols-2 gap-x-6 gap-y-3 px-5 py-4 md:grid-cols-3">
+            <div className="flex flex-col gap-0.5">
+              <dt className="text-micro text-ink-3">{t("nsOverview.info.id")}</dt>
+              <dd className="font-mono text-meta text-ink-2 break-all">{namespace.id}</dd>
+            </div>
+            <div className="flex flex-col gap-0.5">
+              <dt className="text-micro text-ink-3">{t("nsOverview.info.status")}</dt>
+              <dd className="text-body text-ink-1">
+                {namespace.status}
+                {namespace.isDefault ? (
+                  <span className="ml-2">
+                    <Pill tone="ok">{t("nsOverview.info.default")}</Pill>
+                  </span>
+                ) : null}
+              </dd>
+            </div>
+            <div className="flex flex-col gap-0.5">
+              <dt className="text-micro text-ink-3">{t("nsOverview.info.selector")}</dt>
+              <dd className="text-meta text-ink-2">
+                {namespace.selector ? (
+                  <span className="font-mono">{namespace.selector}</span>
+                ) : (
+                  <NoneValue />
+                )}
+              </dd>
+              <p className="text-micro text-ink-3">{t("nsOverview.info.selector.hint")}</p>
+            </div>
+            <div className="flex flex-col gap-0.5">
+              <dt className="text-micro text-ink-3">{t("nsOverview.info.version")}</dt>
+              <dd className="text-meta text-ink-2 tnum" title={String(namespace.version)}>
+                {namespace.version}
+              </dd>
+            </div>
+            <div className="flex flex-col gap-0.5">
+              <dt className="text-micro text-ink-3">{t("nsOverview.info.push")}</dt>
+              <dd>
+                {namespace.pushPaused ? (
+                  <Pill tone="warn">{t("nsOverview.info.push.paused")}</Pill>
+                ) : (
+                  <Pill tone="ok">{t("nsOverview.info.push.open")}</Pill>
+                )}
+              </dd>
+            </div>
+          </dl>
         </Section>
-      ) : null}
+
+        {/* 运行状况：全部来自控制面内存，重启即清零，所以只报「自启动以来」 */}
+        <Section
+          title={t("nsOverview.stats.title")}
+          hint={t("nsOverview.stats.hint", { uptime: formatUptime(stats?.uptimeSecs ?? 0) })}
+        >
+          {stats === null ? (
+            <p className="px-5 py-6 text-center text-meta text-ink-3">{t("common.loading")}</p>
+          ) : (
+            <div className="flex flex-col gap-4 px-5 py-4">
+              <div className="flex flex-wrap gap-x-8 gap-y-3">
+                <div className="flex flex-col gap-0.5">
+                  <span className="text-micro text-ink-3">{t("nsOverview.stats.push")}</span>
+                  <span className="text-body text-ink-1 tnum">
+                    {pushTotal === 0
+                      ? t("nsOverview.stats.push.none")
+                      : t("nsOverview.stats.push.rate", {
+                          rate: Math.round((pushAcked / pushTotal) * 100),
+                          acked: pushAcked,
+                          nacked: pushTotal - pushAcked,
+                        })}
+                  </span>
+                </div>
+                <div className="flex flex-col gap-0.5">
+                  <span className="text-micro text-ink-3">{t("nsOverview.stats.errors")}</span>
+                  <span className="text-body text-ink-1 tnum">
+                    {stats.errors.length === 0
+                      ? t("nsOverview.stats.errors.none")
+                      : t("nsOverview.stats.errors.count", { count: errorTotal })}
+                  </span>
+                </div>
+                <div className="flex flex-col gap-0.5">
+                  <span className="text-micro text-ink-3">{t("nsOverview.stats.quality")}</span>
+                  <span className="text-body text-ink-1 tnum">
+                    {qualityTotal === 0
+                      ? t("nsOverview.stats.quality.none")
+                      : t("nsOverview.stats.quality.count", { count: qualityTotal })}
+                  </span>
+                </div>
+              </div>
+
+              {stats.errors.length > 0 ? (
+                <ul className="flex flex-col gap-1">
+                  {stats.errors.slice(0, 5).map((item) => (
+                    <li
+                      key={`${item.kind}:${item.code}:${item.op}`}
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-control bg-subtle px-3 py-1.5"
+                    >
+                      <span className="font-mono text-micro text-ink-2">
+                        {item.kind} · {item.code}
+                        <span className="ml-2 text-ink-3">{item.op}</span>
+                      </span>
+                      <span className="text-micro text-ink-3 tnum">
+                        {t("nsOverview.stats.errorLine", {
+                          count: item.count,
+                          ago: formatAgo(item.lastSeenSecs),
+                        })}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              ) : null}
+
+              {stats.push.length > 0 ? (
+                <ul className="flex flex-wrap gap-2">
+                  {stats.push.map((item) => (
+                    <li
+                      key={`${item.namespaceId}:${item.kind}`}
+                      className="rounded-control bg-subtle px-3 py-1.5 text-micro text-ink-2"
+                    >
+                      <span className="font-mono">{item.kind}</span>
+                      <span className="ml-2 tnum text-ink-3">
+                        ack {item.acked} / nack {item.nacked}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              ) : null}
+
+              {stats.quality.length > 0 ? (
+                <ul className="flex flex-wrap gap-2">
+                  {stats.quality.map((item) => {
+                    const label = QUALITY_LABEL[item.kind];
+                    return (
+                      <li
+                        key={`${item.namespaceId}:${item.kind}`}
+                        className="rounded-control bg-subtle px-3 py-1.5 text-micro text-ink-2"
+                      >
+                        <span>{label ? t(label) : item.kind}</span>
+                        <span className="ml-2 tnum text-ink-3">
+                          {t("nsOverview.stats.quality.count", { count: item.count })}
+                        </span>
+                      </li>
+                    );
+                  })}
+                </ul>
+              ) : null}
+            </div>
+          )}
+        </Section>
+      </div>
+
+      <div hidden={!showActivity} className="flex flex-col gap-5">
+        <Section title={t("timeline.title")} hint={t("timeline.hint")}>
+          <div className="flex flex-wrap items-end gap-3 border-b border-line-faint px-5 py-3">
+            <label className="flex flex-col gap-1 text-micro text-ink-3">
+              <span>{t("timeline.from")}</span>
+              <input
+                type="date"
+                value={timelineRange.from}
+                onChange={(event) =>
+                  setTimelineRange((range) => ({ ...range, from: event.target.value }))
+                }
+                className="rounded border border-line bg-panel px-2 py-1.5 text-meta text-ink-1"
+              />
+            </label>
+            <label className="flex flex-col gap-1 text-micro text-ink-3">
+              <span>{t("timeline.to")}</span>
+              <input
+                type="date"
+                value={timelineRange.to}
+                onChange={(event) =>
+                  setTimelineRange((range) => ({ ...range, to: event.target.value }))
+                }
+                className="rounded border border-line bg-panel px-2 py-1.5 text-meta text-ink-1"
+              />
+            </label>
+            <span className="mr-auto text-micro text-ink-3">{t("timeline.utc")}</span>
+            <Button
+              size="small"
+              icon={<IconRefresh />}
+              loading={timelineLoading}
+              onClick={() => void loadTimeline()}
+            >
+              {t("common.refresh")}
+            </Button>
+          </div>
+          {timelineError ? (
+            <p className="px-5 py-4 text-meta text-danger">{timelineError}</p>
+          ) : null}
+          {timeline === null ? (
+            timelineError ? null : (
+              <p className="px-5 py-6 text-center text-meta text-ink-3">{t("common.loading")}</p>
+            )
+          ) : timeline.events.length === 0 ? (
+            <p className="px-5 py-8 text-center text-meta text-ink-3">{t("timeline.empty")}</p>
+          ) : (
+            <div className="flex flex-col">
+              {timeline.events.map((event) => {
+                const details = event.details;
+                const nackSummary = nackSummaryItems(details.nackSummary);
+                const sourceLabel = t(
+                  ({
+                    audit: "timeline.source.audit",
+                    instance: "timeline.source.instance",
+                    push: "timeline.source.push",
+                    availability: "timeline.source.availability",
+                    webhook: "timeline.source.webhook",
+                  }[event.source] ?? "timeline.source.audit") as MessageKey,
+                );
+                const eventLabel =
+                  event.source === "push"
+                    ? t("timeline.pushEvent")
+                    : event.source === "availability"
+                      ? t("timeline.availabilityEvent")
+                      : event.eventType;
+                const resourcePath =
+                  event.resourceType === "policy"
+                    ? `/namespace/${nsId}/policies?focusId=${encodeURIComponent(event.resourceKey ?? "")}`
+                    : event.resourceType === "combined"
+                      ? `/namespace/${nsId}/configs?tab=combined&focusId=${encodeURIComponent(event.resourceKey ?? "")}`
+                      : event.resourceType === "config"
+                        ? `/namespace/${nsId}/configs?focusId=${encodeURIComponent(event.resourceKey ?? "")}`
+                        : null;
+
+                return (
+                  <div
+                    key={event.id}
+                    className="flex flex-col gap-2 border-b border-line-faint px-5 py-3 last:border-b-0"
+                  >
+                    <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+                      <span className="rounded-tag bg-canvas px-1.5 py-0.5 text-micro text-ink-2">
+                        {sourceLabel}
+                      </span>
+                      <span className="text-meta text-ink-1">{eventLabel}</span>
+                      {event.status ? (
+                        <span
+                          className={`rounded-tag px-1.5 py-0.5 text-micro ${
+                            ["failed", "nack", "unhealthy"].includes(event.status)
+                              ? "bg-danger-soft text-danger"
+                              : "bg-canvas text-ink-2"
+                          }`}
+                        >
+                          {event.status}
+                        </span>
+                      ) : null}
+                      <span className="ml-auto text-micro text-ink-3 tnum">
+                        {event.timePrecision === "day"
+                          ? String(details.day ?? event.occurredAt.slice(0, 10))
+                          : formatStamp(event.occurredAt)}
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1 text-micro text-ink-2">
+                      {event.actor ? <span>{event.actor}</span> : null}
+                      {event.serviceName ? <span>{event.serviceName}</span> : null}
+                      {event.resourceType && event.resourceKey ? (
+                        <span>
+                          {event.resourceType}:{" "}
+                          <span className="font-mono">{event.resourceKey}</span>
+                        </span>
+                      ) : null}
+                      {event.version !== null ? (
+                        <span className="tnum">
+                          {t("timeline.version")} {formatMicros(event.version)}
+                        </span>
+                      ) : null}
+                      {event.source === "push" ? (
+                        <span>
+                          {t("push.col.ack")} {String(details.ackCount ?? 0)} · {t("push.col.nack")}{" "}
+                          {String(details.nackCount ?? 0)}
+                        </span>
+                      ) : null}
+                      {event.source === "availability" ? (
+                        <span>
+                          {t("timeline.healthSeconds", {
+                            healthy: String(details.healthySec ?? 0),
+                            checked: String(details.checkedSec ?? 0),
+                          })}
+                        </span>
+                      ) : null}
+                      {event.source === "webhook" ? (
+                        <span>
+                          {t("timeline.deliveryMeta", {
+                            attempts: String(details.attempts ?? 0),
+                            code: String(details.httpCode ?? "—"),
+                          })}
+                        </span>
+                      ) : null}
+                      {event.serviceId ? (
+                        <Button
+                          type="text"
+                          size="mini"
+                          onClick={() => navigate(`/namespace/${nsId}/services/${event.serviceId}`)}
+                        >
+                          {t("timeline.openService")}
+                        </Button>
+                      ) : resourcePath ? (
+                        <Button type="text" size="mini" onClick={() => navigate(resourcePath)}>
+                          {t("timeline.openResource")}
+                        </Button>
+                      ) : null}
+                    </div>
+                    {nackSummary.length > 0 ? (
+                      <ul className="flex flex-col gap-0.5 pl-1">
+                        {nackSummary.slice(0, 3).map((item) => (
+                          <li
+                            key={item.message}
+                            className="flex items-baseline gap-2 text-micro text-ink-2"
+                          >
+                            <span className="shrink-0 rounded-tag bg-danger-soft px-1 text-danger tnum">
+                              {item.count}
+                            </span>
+                            <span className="font-mono break-all">{item.message}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    ) : null}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+          {timeline?.hasMore && timeline.nextCursor ? (
+            <div className="border-t border-line-faint px-5 py-3 text-center">
+              <Button
+                size="small"
+                loading={timelineLoading}
+                onClick={() => void loadTimeline(timeline.nextCursor ?? undefined, true)}
+              >
+                {t("timeline.loadMore")}
+              </Button>
+            </div>
+          ) : null}
+        </Section>
+
+        {/* 推送回执：运行状况只给总量，这里按版本看「谁没收下、为什么」 */}
+        <Section
+          title={`${t("push.title")}${pushResults ? ` · ${pushResults.length}` : ""}`}
+          hint={t("push.hint")}
+          actions={
+            <Button
+              size="small"
+              icon={<IconRefresh />}
+              aria-label={t("common.refresh")}
+              onClick={() => void loadPushResults()}
+            />
+          }
+        >
+          {pushResults === null ? (
+            <p className="px-5 py-6 text-center text-meta text-ink-3">{t("common.loading")}</p>
+          ) : pushResults.length === 0 ? (
+            <p className="px-5 py-8 text-center text-meta text-ink-3">{t("push.empty")}</p>
+          ) : (
+            <div className="flex flex-col">
+              {pushResults.map((row) => (
+                <div
+                  key={row.version}
+                  className="flex flex-col gap-1 border-b border-line-faint px-5 py-2.5 last:border-b-0"
+                >
+                  <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1">
+                    <span className="text-micro text-ink-3">{t("push.col.version")}</span>
+                    <span className="tnum text-meta text-ink-1" title={String(row.version)}>
+                      {formatMicros(row.version)}
+                    </span>
+                    <span className="text-micro text-ink-3">
+                      {t("push.col.ack")}{" "}
+                      <span className="tnum text-meta text-ok">{row.ackCount}</span>
+                    </span>
+                    <span className="text-micro text-ink-3">
+                      {t("push.col.nack")}{" "}
+                      <span
+                        className={`tnum text-meta ${row.nackCount > 0 ? "text-danger" : "text-ink-2"}`}
+                      >
+                        {row.nackCount}
+                      </span>
+                    </span>
+                    <span className="ml-auto text-micro text-ink-3 tnum">
+                      {formatStamp(row.updatedAt)}
+                    </span>
+                  </div>
+                  {row.nackSummary.length > 0 ? (
+                    <ul className="flex flex-col gap-0.5 pl-1">
+                      {row.nackSummary.slice(0, 3).map((item) => (
+                        <li
+                          key={item.message}
+                          className="flex items-baseline gap-2 text-micro text-ink-2"
+                        >
+                          <span className="shrink-0 rounded-tag bg-danger-soft px-1 text-danger tnum">
+                            {item.count}
+                          </span>
+                          <span className="font-mono break-all">{item.message}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  ) : null}
+                </div>
+              ))}
+            </div>
+          )}
+        </Section>
+      </div>
+
+      <div hidden={!showAccess} className="flex flex-col gap-5">
+        {/* 成员：只有 token 权限的人也能进这一页，不能给他一张永远「加载中」的表 */}
+        {canReadMembers ? (
+          <Section
+            title={`${t("members.title")}${members ? ` · ${members.length}` : ""}`}
+            hint={t("members.hint")}
+            actions={
+              // 看角色只需要读权限；加人另判写权限——把两者绑在同一个开关上，
+              // 只读的人连「他为什么进不来」都查不了
+              <>
+                <Button size="small" onClick={() => setManagingRoles(true)}>
+                  {t("roles.manage")}
+                </Button>
+                {canWriteMembers ? (
+                  <Button size="small" type="primary" icon={<IconPlus />} onClick={openAddMember}>
+                    {t("members.add")}
+                  </Button>
+                ) : null}
+              </>
+            }
+          >
+            {membersError ? (
+              <SectionError message={membersError} onRetry={() => void loadMembers()} />
+            ) : null}
+            <Table
+              rowKey="userId"
+              size="small"
+              border={false}
+              pagination={false}
+              data={members ?? []}
+              columns={memberColumns}
+              noDataElement={
+                members === null ? (
+                  <p className="px-5 py-8 text-center text-meta text-ink-3">
+                    {t("common.loading")}
+                  </p>
+                ) : (
+                  <p className="px-5 py-8 text-center text-meta text-ink-3">{t("members.empty")}</p>
+                )
+              }
+            />
+          </Section>
+        ) : null}
+
+        {/* 令牌：非管理员直接不显示整块（矩阵里 token 只授 admin） */}
+        {canReadTokens ? (
+          <Section
+            title={`${t("tokens.title")}${tokens ? ` · ${tokens.length}` : ""}`}
+            hint={t("tokens.hint")}
+            actions={
+              canWriteTokens ? (
+                <Button size="small" type="primary" icon={<IconPlus />} onClick={openIssue}>
+                  {t("tokens.issue")}
+                </Button>
+              ) : null
+            }
+          >
+            {tokensError ? (
+              <SectionError message={tokensError} onRetry={() => void loadTokens()} />
+            ) : null}
+            <Table
+              rowKey="id"
+              size="small"
+              border={false}
+              pagination={false}
+              data={tokens ?? []}
+              columns={tokenColumns}
+              scroll={{ x: 900 }}
+              noDataElement={
+                tokens === null ? (
+                  <p className="px-5 py-8 text-center text-meta text-ink-3">
+                    {t("common.loading")}
+                  </p>
+                ) : (
+                  <p className="px-5 py-8 text-center text-meta text-ink-3">{t("tokens.empty")}</p>
+                )
+              }
+            />
+          </Section>
+        ) : null}
+      </div>
 
       {/* 添加成员 */}
       <Modal

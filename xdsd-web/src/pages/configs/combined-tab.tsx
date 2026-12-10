@@ -31,7 +31,7 @@ import {
   IconRefresh,
   IconSearch,
 } from "@arco-design/web-react/icon";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import type {
   CombinedListResponse,
@@ -54,7 +54,7 @@ function formatStamp(value: string): string {
   return time.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
 }
 
-export default function CombinedTab({ nsId }: { nsId: string }) {
+export default function CombinedTab({ nsId, focusId }: { nsId: string; focusId: string | null }) {
   const { t } = useI18n();
   const permissions = useRuntimeStore((state) => state.permissions);
   const canWrite = can(permissions, nsId, "config", "write");
@@ -113,6 +113,16 @@ export default function CombinedTab({ nsId }: { nsId: string }) {
     void load();
     void loadCandidates();
   }, [load, loadCandidates]);
+
+  // 深链的 focusId 只消费一次：否则列表每次刷新都会覆盖用户刚输入的搜索关键字
+  const focusedId = useRef<string | null>(null);
+  useEffect(() => {
+    if (!focusId || !combineds || focusedId.current === focusId) return;
+    const target = combineds.find((item) => item.id === focusId);
+    if (!target) return;
+    focusedId.current = focusId;
+    setKeyword(target.key);
+  }, [combineds, focusId]);
 
   const openEditor = (target: CombinedView | "new") => {
     setEditing(target);

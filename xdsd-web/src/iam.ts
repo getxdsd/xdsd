@@ -45,22 +45,23 @@ export function can(
 /**
  * 分组菜单里的页面各自依赖的权限对象（与后端的矩阵 obj 对齐）。
  *
- * **声明顺序就是菜单顺序**：概览 → 实例 → 服务 → 配置 → 策略。
+ * **声明顺序就是菜单顺序**：概览 → 服务 → 配置 → 策略 → 成员与凭据 → 活动与诊断。
  * 服务和策略共用 `policy`（谁配策略谁管目标）。
  *
  * 密文**不是独立菜单**：它和配置共用 `config` 权限对象，是同一批 KV 的密文形态，
  * 所以作为「配置」页的第三个 tab 存在——权限面完全相同，拆成两个菜单只会让人
  * 在两处找同一件东西。
  *
- * `overview` 是 `null`：概览页把空间信息、成员、令牌拼在一起，三者权限各不相同，
- * 按页面级权限判断「能不能看这一页」没有意义——只要在这个空间里有任意角色就该能进，
- * 里面的区块各自再判（见 `pages/namespace-overview.tsx`）。
+ * 概览不设页面级权限；成员/凭据页对 `member` 或 `token` 任一只读权限开放，
+ * 活动页使用 `instance` 权限；页内数据仍由各自 API 授权。
  */
 export const PAGE_OBJECT = {
   overview: null,
   services: "policy",
   configs: "config",
   policies: "policy",
+  access: "member",
+  activity: "instance",
 } as const;
 
 export type GroupPage = keyof typeof PAGE_OBJECT;
@@ -83,6 +84,12 @@ export function canSeePage(
   namespaceId: string,
   page: GroupPage,
 ): boolean {
+  if (page === "access") {
+    return (
+      can(permissions, namespaceId, "member", "read") ||
+      can(permissions, namespaceId, "token", "read")
+    );
+  }
   const obj = PAGE_OBJECT[page];
   // 没有页面级权限对象的页面（概览）：进得来就能看，里面各区块自己再判
   if (obj === null) return hasNamespaceAccess(permissions, namespaceId);

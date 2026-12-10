@@ -13,6 +13,9 @@ use crate::audit;
 const COLUMNS: &str = r#""id"::text AS "id", "name", "status", "is_default", "version",
        "selector", "push_paused", "quota_json"::text AS "quota_json",
        "setting_json"::text AS "setting_json""#;
+const COLUMNS_N: &str = r#"n."id"::text AS "id", n."name", n."status", n."is_default", n."version",
+       n."selector", n."push_paused", n."quota_json"::text AS "quota_json",
+       n."setting_json"::text AS "setting_json""#;
 
 /// 空间操作失败。
 #[derive(Debug)]
@@ -320,10 +323,10 @@ pub async fn list_visible(
         DbBackend::Postgres,
         format!(
             r#"
-SELECT DISTINCT {COLUMNS} FROM "xdsd"."namespaces" n
+SELECT DISTINCT {COLUMNS_N} FROM "xdsd"."namespaces" n
         JOIN "xdsd"."role_bindings" b ON b."namespace_id" = n."id"
     WHERE b."user_id" = $1::uuid
-    ORDER BY n."id";
+    ORDER BY 1;
 "#
         ),
         [viewer_user_id.into()],

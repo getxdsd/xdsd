@@ -18,7 +18,10 @@ use serde::Deserialize;
 
 use super::Ctx;
 use super::error_response;
-use xdsd_core::dto::{NackSummaryView, PushResultListResponse, PushResultView};
+use xdsd_core::dto::{
+    NackSummaryView, PushResultListResponse, PushResultView, ServicePushResultListResponse,
+    ServicePushResultView,
+};
 
 /// 一次最多返回多少行。上限存在的意义是防止「一条 `?limit=999999` 把库拖住」。
 const LIMIT_DEFAULT: u64 = 100;
@@ -71,6 +74,62 @@ pub async fn list(
         .collect();
 
     axum::Json(PushResultListResponse { results }).into_response()
+}
+
+/// `GET /api/v1/namespaces/{ns}/services/{id}/push-results`
+pub async fn list_service(
+    State(ctx): State<Ctx>,
+    Path((ns, service_id)): Path<(String, String)>,
+    Query(query): Query<PushResultQuery>,
+) -> Response {
+    let limit = query.limit.unwrap_or(LIMIT_DEFAULT);
+    if limit == 0 || limit > LIMIT_MAX {
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "invalid_limit",
+            format!("limit 取值范围 1..={LIMIT_MAX}"),
+        );
+    }
+
+    let stored = match xdsd_store::push_result::list_service(
+        ctx.db(),
+        &ns,
+        &service_id,
+        query.since.as_deref(),
+        limit,
+    )
+    .await
+    {
+        Ok(rows) => rows,
+        Err(err) => {
+            tracing::error!(
+                error = %err,
+                namespace = %ns,
+                service = %service_id,
+                "读服务推送回执失败"
+            );
+            return error_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal",
+                "读服务推送回执失败",
+            );
+        }
+    };
+
+    let results = stored
+        .into_iter()
+        .map(|row| ServicePushResultView {
+            service_id: row.service_id,
+            version: row.version,
+            type_url: row.type_url,
+            ack_count: row.ack_count,
+            nack_count: row.nack_count,
+            nack_summary: summary_of(row.nack_summary),
+            updated_at: row.updated_at,
+        })
+        .collect();
+
+    axum::Json(ServicePushResultListResponse { results }).into_response()
 }
 
 /// 把库里存的 JSON 文本解析成结构化摘要。

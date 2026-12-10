@@ -3,7 +3,7 @@
 //! 一次查完当前页所有服务（`serviceIds` 逗号分隔），**不做 N+1**：列表一翻页就
 //! 逐行发请求的话，一个 20 行的页面就是 20 次数据库往返。
 //!
-//! 窗口上限 30 天，超了直接报错而不是静默截断——前端要是传了 90 天却拿到 30 天的
+//! 窗口上限 365 天，超了直接报错而不是静默截断——前端要是传了 400 天却拿到 365 天的
 //! 数字，那个百分比就是错的，比报错难查得多。
 
 use axum::Json;
@@ -17,15 +17,17 @@ use xdsd_core::availability;
 use xdsd_core::dto::{AvailabilityDayView, AvailabilityListResponse, AvailabilityView};
 use xdsd_store::service;
 
-/// 窗口上限（天），与 `DEC-21` 一致。
-const MAX_DAYS: i64 = 30;
+/// 默认窗口（天）：列表页与既有调用方不传 `days` 时按 30 天返回。
+const DEFAULT_DAYS: i64 = 30;
+/// 窗口上限（天）：服务详情日历显式请求一年。
+const MAX_DAYS: i64 = 365;
 
 #[derive(Debug, Deserialize)]
 pub struct AvailabilityQuery {
     /// 逗号分隔的服务 id。缺省 = 该空间全部服务
     #[serde(rename = "serviceIds")]
     service_ids: Option<String>,
-    /// 窗口天数：1 / 7 / 30
+    /// 窗口天数：1..=365
     days: Option<i64>,
 }
 
@@ -35,7 +37,7 @@ pub async fn list(
     Path(ns): Path<String>,
     Query(query): Query<AvailabilityQuery>,
 ) -> Response {
-    let days = query.days.unwrap_or(MAX_DAYS);
+    let days = query.days.unwrap_or(DEFAULT_DAYS);
     if !(1..=MAX_DAYS).contains(&days) {
         return error_response(
             StatusCode::BAD_REQUEST,

@@ -40,6 +40,8 @@ struct Subscription {
     /// 上一次下发时用的订阅范围。订阅范围变了就必须重算并重发，
     /// 否则客户端收窄订阅后会被告知「版本没变」，永远拿不到它要的子集。
     last_sent_names: Vec<String>,
+    /// 上一次响应实际包含的服务；回执只能关联到这组响应范围。
+    last_sent_service_ids: Vec<String>,
     last_sent_version: Option<String>,
     last_sent_nonce: Option<String>,
     /// 客户端拒收的版本：该版本在内容变化前不再下发
@@ -76,19 +78,25 @@ impl PartialEq for Action {
 
 /// 客户端对上一次下发的回执。
 ///
-/// SotW 的 NACK 只给 `type_url` + 错误消息，**不指明是哪个资源出错**——
-/// 请求里的 `resource_names` 只是订阅名，通配订阅时为空。
+/// SotW 的 NACK 只给 `type_url` + 错误消息，**不指明是哪个资源出错**。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Feedback {
     /// 不是回执：新订阅、过期 nonce、无效请求。
     None,
     /// 客户端确认收下该版本。
-    Ack { type_url: String, version: String },
+    Ack {
+        type_url: String,
+        version: String,
+        /// 实际下发响应所涉及的服务；不代表每个服务均有独立回执。
+        service_ids: Vec<String>,
+    },
     /// 客户端拒收该版本，`message` 是它给的理由。
     Nack {
         type_url: String,
         version: String,
         message: String,
+        /// 实际下发响应所涉及的服务；NACK 不能进一步定位具体失败资源。
+        service_ids: Vec<String>,
     },
 }
 
@@ -222,19 +230,28 @@ impl StreamState {
                     .map(|status| status.message.clone())
                     .unwrap_or_default();
                 let entry = self.subscribed.get_mut(&type_url).expect("订阅已存在");
-                entry.nacked_version = Some(req.version_info.clone());
+                // SotW 的 NACK 会把 version_info 留在上一个已接受版本；被拒响应的版本与
+                // 服务范围只能靠匹配的 nonce 找回。
+                let rejected_version = entry
+                    .last_sent_version
+                    .clone()
+                    .expect("已匹配的响应 nonce 必须有下发版本");
+                entry.nacked_version = Some(rejected_version.clone());
                 entry.nack_count += 1;
                 return Handled::ignore().with(Feedback::Nack {
                     type_url,
-                    version: req.version_info.clone(),
+                    version: rejected_version,
                     message,
+                    service_ids: entry.last_sent_service_ids.clone(),
                 });
             }
 
             // ACK：不论版本是否落后，客户端确实收下了 `version_info` 这一版
+            let service_ids = self.subscribed[&type_url].last_sent_service_ids.clone();
             let ack = Feedback::Ack {
                 type_url: type_url.clone(),
                 version: req.version_info.clone(),
+                service_ids,
             };
 
             // 客户端确认的版本落后于当前版本（丢了更新）→ 补发
@@ -332,16 +349,24 @@ impl StreamState {
         self.nonce_counter += 1;
         let nonce = self.nonce_counter.to_string();
 
-        let entry = self.subscribed.get_mut(type_url).expect("订阅已存在");
-        let wildcard = entry.resource_names.is_empty();
+        let names = self
+            .subscribed
+            .get(type_url)
+            .expect("订阅已存在")
+            .resource_names
+            .clone();
+        let wildcard = names.is_empty();
         // 通配订阅直接取整份缓存；按名订阅按索引挑缓存字节（不重新编码）
         let (resources, version) = if wildcard {
             (rs.encode(type_url), rs.version(type_url))
         } else {
-            rs.subset(type_url, &entry.resource_names)
+            rs.subset(type_url, &names)
         };
+        let service_ids = rs.service_ids_for_subset(type_url, &names);
 
+        let entry = self.subscribed.get_mut(type_url).expect("订阅已存在");
         entry.last_sent_names = entry.resource_names.clone();
+        entry.last_sent_service_ids = service_ids;
         entry.last_sent_version = Some(version.clone());
         entry.last_sent_nonce = Some(nonce.clone());
         // 新版本已下发，解除 NACK 抑制（若客户端再次拒收会重新记录）
@@ -399,6 +424,9 @@ mod tests {
 
     fn sample_set() -> Arc<ResourceSet> {
         let mut snapshot = Snapshot::new(NS);
+        snapshot
+            .service_ids
+            .insert("user-service".into(), "service-id".into());
         snapshot.services.insert(
             "user-service".into(),
             vec![view("u1", "10.0.0.1:8080", 10, &[])],
@@ -495,11 +523,7 @@ mod tests {
         };
 
         // NACK：带 error_detail
-        let mut nack = make_request(
-            TYPE_CLUSTER_LOAD_ASSIGNMENT,
-            &resp.version_info,
-            &resp.nonce,
-        );
+        let mut nack = make_request(TYPE_CLUSTER_LOAD_ASSIGNMENT, "", &resp.nonce);
         nack.error_detail = Some(pb::google::rpc::Status {
             message: "vhost 为空".into(),
             ..Default::default()
@@ -551,11 +575,7 @@ mod tests {
         };
 
         // NACK：只设非零状态码，文案为空
-        let mut nack = make_request(
-            TYPE_CLUSTER_LOAD_ASSIGNMENT,
-            &resp.version_info,
-            &resp.nonce,
-        );
+        let mut nack = make_request(TYPE_CLUSTER_LOAD_ASSIGNMENT, "", &resp.nonce);
         nack.error_detail = Some(pb::google::rpc::Status {
             code: 3, // INVALID_ARGUMENT，文案留空
             ..Default::default()
@@ -756,11 +776,12 @@ mod tests {
             Feedback::Ack {
                 type_url: TYPE_CLUSTER.to_string(),
                 version: resp.version_info.clone(),
+                service_ids: vec!["service-id".to_string()],
             }
         );
 
         // NACK：回执带上错误消息
-        let mut nack = make_request(TYPE_CLUSTER, &resp.version_info, &resp.nonce);
+        let mut nack = make_request(TYPE_CLUSTER, "", &resp.nonce);
         nack.error_detail = Some(pb::google::rpc::Status {
             message: "vhost 为空".into(),
             ..Default::default()
@@ -773,11 +794,49 @@ mod tests {
                 type_url: TYPE_CLUSTER.to_string(),
                 version: resp.version_info.clone(),
                 message: "vhost 为空".into(),
+                service_ids: vec!["service-id".to_string()],
             }
         );
 
         // 过期 nonce：不算回执，否则会把客户端重放当成新确认重复计数
         let stale = state.handle(&make_request(TYPE_CLUSTER, "v", "999"), &provider);
         assert_eq!(stale.feedback, Feedback::None);
+    }
+
+    #[test]
+    fn feedback_tracks_only_services_in_the_emitted_response() {
+        let mut snapshot = Snapshot::new(NS);
+        for (name, id, ip) in [
+            ("orders", "service-orders", "10.0.0.1:8080"),
+            ("payments", "service-payments", "10.0.0.2:8080"),
+        ] {
+            snapshot.service_ids.insert(name.into(), id.into());
+            snapshot
+                .services
+                .insert(name.into(), vec![view(id, ip, 10, &[])]);
+        }
+        let (set, _) = ResourceSet::build(&snapshot);
+        let provider = Fixed(Some(stamped(set, "1000")));
+        let mut state = bound_state();
+        let name = crate::resources::resource_name(NS, "orders");
+        let request = make_sub_request(TYPE_CLUSTER, &[&name]);
+
+        let response = state.handle(&request, &provider);
+        let Action::Respond(response) = response.action else {
+            panic!("按名订阅应收到响应");
+        };
+        assert_eq!(response.resources.len(), 1);
+        let ack = state.handle(
+            &make_request(TYPE_CLUSTER, &response.version_info, &response.nonce),
+            &provider,
+        );
+        assert_eq!(
+            ack.feedback,
+            Feedback::Ack {
+                type_url: TYPE_CLUSTER.to_string(),
+                version: response.version_info,
+                service_ids: vec!["service-orders".to_string()],
+            }
+        );
     }
 }

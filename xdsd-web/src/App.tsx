@@ -29,6 +29,7 @@ const ConfigsPage = lazy(() => import("@/pages/configs/index"));
 const PoliciesPage = lazy(() => import("@/pages/policies"));
 const ServicesPage = lazy(() => import("@/pages/services"));
 const InstancesPage = lazy(() => import("@/pages/instances"));
+const IntegrationGuidePage = lazy(() => import("@/pages/integration-guide"));
 const AuditsPage = lazy(() => import("@/pages/audits"));
 const UsersPage = lazy(() => import("@/pages/users"));
 const ProfilePage = lazy(() => import("@/pages/profile"));
@@ -104,7 +105,11 @@ export default function App() {
         <Route path="settings" element={<SystemSettingsPage />} />
         {/* 空间内页：空间 id 进 URL，链接可分享、刷新不丢上下文 */}
         <Route path="namespace/:nsId/overview" element={<NamespaceOverviewPage />} />
+        <Route path="namespace/:nsId/access" element={<NamespaceOverviewPage />} />
+        <Route path="namespace/:nsId/activity" element={<NamespaceOverviewPage />} />
+        <Route path="namespace/:nsId/integrate" element={<IntegrationGuidePage />} />
         <Route path="namespace/:nsId/services" element={<ServicesPage />} />
+        <Route path="namespace/:nsId/services/:serviceId" element={<ServicesPage />} />
         {/*
           实例挂在服务下面：它是「某个服务的实例」，服务名进路径，页面因此不需要筛选，
           也不需要重复显示服务名。不占主菜单，入口在服务列表的名称右侧。

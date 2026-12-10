@@ -13,9 +13,11 @@ use super::auth::Actor;
 use super::{Ctx, error_response};
 use xdsd_core::dto::{
     CreatePolicyRequest, EffectiveFieldView, EffectivePolicyRef, EffectivePolicyResponse,
-    PolicyListResponse, PolicyTargetView, PolicyVersionListResponse, PolicyVersionSummary,
-    PolicyView, PublishPolicyRequest, RollbackPolicyRequest, SavePolicyDraftRequest,
-    ServiceListResponse, ServiceView, SetPolicyDisabledRequest, UpdateServiceRequest,
+    PolicyBuildReport, PolicyListResponse, PolicyPreviewField, PolicyPreviewResponse,
+    PolicyResourceChange, PolicyTargetView, PolicyVersionListResponse, PolicyVersionSummary,
+    PolicyView, PreviewPolicyRequest, PublishPolicyRequest, RollbackPolicyRequest,
+    SavePolicyDraftRequest, ServiceListResponse, ServiceView, SetPolicyDisabledRequest,
+    UpdateServiceRequest,
 };
 use xdsd_store::{policy, service};
 
@@ -135,6 +137,259 @@ pub async fn save_draft(
         Ok(record) => Json(view(&ctx, record).await).into_response(),
         Err(err) => store_error(err, "保存策略草稿"),
     }
+}
+
+/// `POST /api/v1/namespaces/{ns}/policies/{id}/preview`：预演未保存的候选草稿。
+///
+/// 只读取数据库与当前实例快照，不保存草稿、不发布策略，也不触发 xDS 推送。
+pub async fn preview(
+    State(ctx): State<Ctx>,
+    Path((ns, id)): Path<(String, String)>,
+    Json(body): Json<PreviewPolicyRequest>,
+) -> Response {
+    if body.source.len() > 64 * 1024 {
+        return error_response(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "policy_too_large",
+            "策略草稿不能超过 64 KiB",
+        );
+    }
+
+    let record = match policy::get(ctx.db(), &id).await {
+        Ok(Some(record)) if record.namespace_id == ns => record,
+        Ok(_) => return error_response(StatusCode::NOT_FOUND, "not_found", "策略不存在"),
+        Err(err) => return store_error(err, "读取预演策略"),
+    };
+    if let Ok(candidate) = xdsd_core::policy::parse(&body.source)
+        && candidate.r#match.r#type == xdsd_core::policy::MatchType::Explicit
+    {
+        let mut missing = Vec::new();
+        for name in &candidate.r#match.services {
+            match service::find(ctx.db(), &ns, name).await {
+                Ok(None) => missing.push(name.clone()),
+                Ok(Some(_)) => {}
+                Err(err) => return service_error(err, "校验预演服务"),
+            }
+        }
+        if !missing.is_empty() {
+            return Json(empty_preview(vec![format!(
+                "这些服务不在本空间：{}",
+                missing.join(", ")
+            )]))
+            .into_response();
+        }
+    }
+
+    let resolution =
+        match policy::resolved_namespace_with_draft(ctx.db(), &ns, &id, &record.name, &body.source)
+            .await
+        {
+            Ok(result) => result,
+            Err(policy::Error::Invalid(message)) => {
+                return Json(empty_preview(vec![message])).into_response();
+            }
+            Err(policy::Error::NoTarget) => {
+                return Json(empty_preview(vec!["策略没有匹配到任何服务".into()])).into_response();
+            }
+            Err(err @ policy::Error::TargetConflict(_)) => {
+                return Json(empty_preview(vec![err.to_string()])).into_response();
+            }
+            Err(err) => return store_error(err, "解析策略预演"),
+        };
+
+    let current_policies = match policy::resolved_namespace(ctx.db(), &ns).await {
+        Ok(policies) => policies,
+        Err(err) => return store_error(err, "读取当前生效策略"),
+    };
+    let Some(registry) = ctx.instance_registry() else {
+        return error_response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "registry_unavailable",
+            "注册表未连接，无法读取当前 xDS 资源",
+        );
+    };
+    let snapshot = {
+        let mut guard = registry.lock().await;
+        match guard.snapshot(&ns).await {
+            Ok(snapshot) => snapshot,
+            Err(err) => {
+                tracing::error!(error = %err, namespace = %ns, "读取策略预演快照失败");
+                return error_response(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "registry_error",
+                    "注册表读取失败，无法预演",
+                );
+            }
+        }
+    };
+    let (current_set, _) =
+        xdsd_core::resources::ResourceSet::build_with_policies(&snapshot, &current_policies);
+    let (candidate_set, report) =
+        xdsd_core::resources::ResourceSet::build_with_policies(&snapshot, &resolution.policies);
+    let target_total = resolution.targets.len();
+    const ITEM_LIMIT: usize = 100;
+    let targets_truncated = target_total > ITEM_LIMIT;
+    let targets = resolution
+        .targets
+        .iter()
+        .take(ITEM_LIMIT)
+        .cloned()
+        .collect();
+    let mut changes = resource_changes(&current_set, &candidate_set);
+    let total_changes = changes.len();
+    let changes_truncated = total_changes > ITEM_LIMIT;
+    changes.truncate(ITEM_LIMIT);
+    let effective_fields_total = resolution.effective_fields.len();
+    let effective_fields_truncated = effective_fields_total > ITEM_LIMIT;
+    let effective_fields = resolution
+        .effective_fields
+        .into_iter()
+        .take(ITEM_LIMIT)
+        .map(|field| PolicyPreviewField {
+            service_name: field.service_name,
+            field: field.field,
+            value: field.value,
+            policy_id: field.policy_id,
+            policy_name: field.policy_name,
+            from_draft: field.from_draft,
+        })
+        .collect();
+
+    Json(PolicyPreviewResponse {
+        valid: true,
+        errors: Vec::new(),
+        targets: to_target_views(targets),
+        targets_total: target_total,
+        targets_truncated,
+        effective_fields_total,
+        effective_fields_truncated,
+        effective_fields,
+        total_changes,
+        changes_truncated,
+        changes,
+        build_report: PolicyBuildReport {
+            invalid_endpoints: report.invalid_endpoints,
+            duplicate_endpoints: report.duplicate_endpoints,
+            tag_variants_truncated: report.tag_variants_truncated,
+            name_collisions: report.name_collisions,
+            ignored_policy_fields: report.ignored_policy_fields,
+            services_with_policy: report.services_with_policy,
+        },
+    })
+    .into_response()
+}
+
+fn empty_preview(errors: Vec<String>) -> PolicyPreviewResponse {
+    PolicyPreviewResponse {
+        valid: false,
+        errors,
+        targets: Vec::new(),
+        targets_total: 0,
+        targets_truncated: false,
+        effective_fields_total: 0,
+        effective_fields_truncated: false,
+        effective_fields: Vec::new(),
+        total_changes: 0,
+        changes_truncated: false,
+        changes: Vec::new(),
+        build_report: PolicyBuildReport {
+            invalid_endpoints: 0,
+            duplicate_endpoints: 0,
+            tag_variants_truncated: 0,
+            name_collisions: 0,
+            ignored_policy_fields: 0,
+            services_with_policy: 0,
+        },
+    }
+}
+
+fn resource_changes(
+    before: &xdsd_core::resources::ResourceSet,
+    after: &xdsd_core::resources::ResourceSet,
+) -> Vec<PolicyResourceChange> {
+    use prost::Message;
+    use std::collections::BTreeMap;
+
+    let mut previous = BTreeMap::<(String, String), Vec<u8>>::new();
+    let mut next = BTreeMap::<(String, String), Vec<u8>>::new();
+    for resource in &before.listeners {
+        previous.insert(
+            ("Listener".into(), resource.name.clone()),
+            resource.encode_to_vec(),
+        );
+    }
+    for resource in &after.listeners {
+        next.insert(
+            ("Listener".into(), resource.name.clone()),
+            resource.encode_to_vec(),
+        );
+    }
+    macro_rules! extend_resource_changes {
+        ($set:ident, $resources:expr, $kind:literal) => {
+            for resource in $resources {
+                $set.insert(
+                    ($kind.into(), resource.name.clone()),
+                    resource.encode_to_vec(),
+                );
+            }
+        };
+    }
+    extend_resource_changes!(previous, &before.route_configs, "RouteConfiguration");
+    extend_resource_changes!(previous, &before.clusters, "Cluster");
+    for resource in &before.assignments {
+        previous.insert(
+            (
+                "ClusterLoadAssignment".into(),
+                resource.cluster_name.clone(),
+            ),
+            resource.encode_to_vec(),
+        );
+    }
+    extend_resource_changes!(next, &after.route_configs, "RouteConfiguration");
+    extend_resource_changes!(next, &after.clusters, "Cluster");
+    for resource in &after.assignments {
+        next.insert(
+            (
+                "ClusterLoadAssignment".into(),
+                resource.cluster_name.clone(),
+            ),
+            resource.encode_to_vec(),
+        );
+    }
+
+    let mut changes = Vec::new();
+    for (key, bytes) in &next {
+        match previous.get(key) {
+            None => changes.push(PolicyResourceChange {
+                resource_type: key.0.clone(),
+                name: key.1.clone(),
+                kind: "added".into(),
+            }),
+            Some(previous_bytes) if previous_bytes != bytes => {
+                changes.push(PolicyResourceChange {
+                    resource_type: key.0.clone(),
+                    name: key.1.clone(),
+                    kind: "changed".into(),
+                });
+            }
+            Some(_) => {}
+        }
+    }
+    for key in previous.keys() {
+        if !next.contains_key(key) {
+            changes.push(PolicyResourceChange {
+                resource_type: key.0.clone(),
+                name: key.1.clone(),
+                kind: "removed".into(),
+            });
+        }
+    }
+    changes.sort_by(|left, right| {
+        left.resource_type
+            .cmp(&right.resource_type)
+            .then_with(|| left.name.cmp(&right.name))
+    });
+    changes
 }
 
 /// `POST /api/v1/namespaces/{ns}/policies/{id}/publish`：发布并展开。
@@ -468,4 +723,52 @@ fn service_error(err: service::Error, action: &str) -> Response {
         }
     };
     error_response(status, code, err.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use xdsd_core::snapshot::{InstanceView, Snapshot};
+
+    fn snapshot(endpoint: Option<&str>) -> Snapshot {
+        let mut snapshot = Snapshot::new("ns");
+        if let Some(endpoint) = endpoint {
+            let (host, port) = endpoint.rsplit_once(':').expect("host:port");
+            snapshot.services.insert(
+                "orders".into(),
+                vec![InstanceView {
+                    runtime_id: "runtime".into(),
+                    instance_key: "orders-1".into(),
+                    endpoint: endpoint.into(),
+                    host: host.into(),
+                    port: port.parse().expect("valid port"),
+                    health_check_url: None,
+                    weight: 1,
+                    tags: Vec::new(),
+                }],
+            );
+        }
+        snapshot
+    }
+
+    #[test]
+    fn resource_changes_reports_add_remove_and_content_changes() {
+        let (empty, _) = xdsd_core::resources::ResourceSet::build(&snapshot(None));
+        let (populated, _) =
+            xdsd_core::resources::ResourceSet::build(&snapshot(Some("10.0.0.1:8080")));
+        let added = resource_changes(&empty, &populated);
+        assert_eq!(added.len(), 4);
+        assert!(added.iter().all(|change| change.kind == "added"));
+
+        let (updated, _) =
+            xdsd_core::resources::ResourceSet::build(&snapshot(Some("10.0.0.2:8080")));
+        let changed = resource_changes(&populated, &updated);
+        assert_eq!(changed.len(), 1);
+        assert_eq!(changed[0].resource_type, "ClusterLoadAssignment");
+        assert_eq!(changed[0].kind, "changed");
+
+        let removed = resource_changes(&populated, &empty);
+        assert_eq!(removed.len(), 4);
+        assert!(removed.iter().all(|change| change.kind == "removed"));
+    }
 }

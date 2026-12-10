@@ -544,6 +544,96 @@ export type CreateWebhookHookResponse = {
 };
 
 /**
+ * 调用者可见的近期进行中或降级删除作业。
+ */
+export type DashboardDeletionJobView = {
+  jobId: string;
+  namespaceId: string;
+  namespaceName: string;
+  phase: string;
+  startedAt: string;
+  updatedAt: string;
+};
+
+/**
+ * 调用者可见、即将过期的数据面令牌。
+ */
+export type DashboardExpiringTokenView = {
+  tokenId: string;
+  namespaceId: string;
+  namespaceName: string;
+  name: string;
+  expiresAt: string;
+};
+
+/**
+ * 调用者可读空间内的近期 NACK 汇总。
+ */
+export type DashboardPushFailureView = {
+  namespaceId: string;
+  namespaceName: string;
+  version: number;
+  /**
+   * 该版本的累计次数；详情是最新一次 NACK 摘要。
+   */
+  nackCount: number;
+  updatedAt: string;
+};
+
+/**
+ * 调用者可读空间内服务的当前健康分档。
+ */
+export type DashboardServiceHealthSummary = {
+  total: number;
+  up: number;
+  degraded: number;
+  down: number;
+  unknown: number;
+  anomalies: Array<DashboardServiceHealthView>;
+};
+
+/**
+ * 需要关注的服务，按严重程度排序。
+ */
+export type DashboardServiceHealthView = {
+  namespaceId: string;
+  namespaceName: string;
+  serviceId: string;
+  serviceName: string;
+  state: string;
+  healthyInstances: number;
+  totalInstances: number;
+};
+
+/**
+ * 首页工作台的跨空间运维摘要。
+ */
+export type DashboardSummaryResponse = {
+  /**
+   * 注册表不可用或任一可见空间读取失败时为 `None`。
+   */
+  onlineInstances: number | null;
+  serviceHealth: DashboardServiceHealthSummary;
+  expiringTokens: Array<DashboardExpiringTokenView>;
+  pushFailures: Array<DashboardPushFailureView>;
+  webhookFailures: Array<DashboardWebhookFailureView>;
+  deletionJobs: Array<DashboardDeletionJobView>;
+};
+
+/**
+ * 系统级 Webhook 管理员可见的终态投递失败。
+ */
+export type DashboardWebhookFailureView = {
+  deliveryId: string;
+  webhookId: string;
+  webhookName: string;
+  event: string;
+  attempts: number;
+  httpCode: number | null;
+  createdAt: string;
+};
+
+/**
  * 删除作业里的一步。
  */
 export type DeletionStep = {
@@ -1060,9 +1150,60 @@ export type Permissions = {
 };
 
 /**
+ * 资源构建过程中的数据质量摘要。
+ */
+export type PolicyBuildReport = {
+  invalidEndpoints: number;
+  duplicateEndpoints: number;
+  tagVariantsTruncated: number;
+  nameCollisions: number;
+  ignoredPolicyFields: number;
+  servicesWithPolicy: number;
+};
+
+/**
  * 策略列表。
  */
 export type PolicyListResponse = { policies: Array<PolicyView> };
+
+/**
+ * 预演中实际生效的策略字段及其来源。
+ */
+export type PolicyPreviewField = {
+  serviceName: string;
+  field: string;
+  value: unknown;
+  policyId: string;
+  policyName: string;
+  fromDraft: boolean;
+};
+
+/**
+ * `POST /api/v1/namespaces/{ns}/policies/{id}/preview`
+ */
+export type PolicyPreviewResponse = {
+  valid: boolean;
+  errors: Array<string>;
+  targets: Array<PolicyTargetView>;
+  targetsTotal: number;
+  targetsTruncated: boolean;
+  effectiveFieldsTotal: number;
+  effectiveFieldsTruncated: boolean;
+  effectiveFields: Array<PolicyPreviewField>;
+  totalChanges: number;
+  changesTruncated: boolean;
+  changes: Array<PolicyResourceChange>;
+  buildReport: PolicyBuildReport;
+};
+
+/**
+ * 一个 xDS 资源的预演差异。
+ */
+export type PolicyResourceChange = {
+  resourceType: string;
+  name: string;
+  kind: "added" | "removed" | "changed";
+};
 
 /**
  * 一条策略：对哪个对象能做什么动作。
@@ -1161,6 +1302,16 @@ export type PolicyView = {
   targets: Array<PolicyTargetView>;
   createdAt: string;
   updatedAt: string;
+};
+
+/**
+ * `POST /api/v1/namespaces/{ns}/policies/{id}/preview`：只读发布预演。
+ */
+export type PreviewPolicyRequest = {
+  /**
+   * 尚未保存的候选草稿
+   */
+  source: string;
 };
 
 /**
@@ -1415,6 +1566,36 @@ export type SecretView = {
  * `GET /api/v1/namespaces/{ns}/services`：空间内的服务清单。
  */
 export type ServiceListResponse = { services: Array<ServiceView> };
+
+/**
+ * `GET /api/v1/namespaces/{ns}/services/{id}/push-results`：
+ * 该服务参与过的类型级响应回执。
+ */
+export type ServicePushResultListResponse = {
+  results: Array<ServicePushResultView>;
+};
+
+/**
+ * 一个服务在一次类型级 xDS 响应中的参与记录。
+ */
+export type ServicePushResultView = {
+  serviceId: string;
+  /**
+   * xDS `version_info`，整份空间快照共用。
+   */
+  version: number;
+  typeUrl: string;
+  /**
+   * 计数是整份类型级响应的回执，不是该服务独立的 ACK。
+   */
+  ackCount: number;
+  /**
+   * NACK 拒绝的是整份响应，不能据此认定该服务有问题。
+   */
+  nackCount: number;
+  nackSummary: Array<NackSummaryView>;
+  updatedAt: string;
+};
 
 /**
  * 服务视图：注册快照里的一个服务。策略拿它当目标，`tags` 参与目标匹配。
@@ -1792,6 +1973,40 @@ export type StatsView = {
    * 资源构建质量计数（按空间与问题类型）
    */
   quality: Array<QualityStatView>;
+};
+
+/**
+ * 时间线统一事件。`time_precision = "day"` 表示来源只有 UTC 日期精度。
+ */
+export type TimelineEventView = {
+  id: string;
+  /**
+   * `audit` / `instance` / `push` / `availability` / `webhook`
+   */
+  source: string;
+  eventType: string;
+  occurredAt: string;
+  timePrecision: string;
+  actor: string | null;
+  serviceId: string | null;
+  serviceName: string | null;
+  resourceType: string | null;
+  resourceKey: string | null;
+  version: number | null;
+  status: string | null;
+  details: Record<string, unknown>;
+};
+
+/**
+ * `GET /api/v1/namespaces/{ns}/timeline`：跨现有数据源的空间级只读时间线。
+ */
+export type TimelineResponse = {
+  events: Array<TimelineEventView>;
+  hasMore: boolean;
+  /**
+   * 不透明游标，包含稳定排序所需的时间、来源优先级与来源记录 id。
+   */
+  nextCursor: string | null;
 };
 
 /**

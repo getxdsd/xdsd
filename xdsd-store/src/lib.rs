@@ -20,6 +20,7 @@ pub mod redis;
 pub mod secret;
 pub mod service;
 pub mod settings;
+pub mod timeline;
 pub mod totp;
 pub mod webhook;
 

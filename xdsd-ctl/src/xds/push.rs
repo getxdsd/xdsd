@@ -13,7 +13,7 @@ use tracing::warn;
 
 use xdsd_core::ads::{ALL_TYPES, Feedback};
 use xdsd_store::Db;
-use xdsd_store::push_result::{self, PushResult};
+use xdsd_store::push_result::{self, PushResult, ServicePushResult};
 
 use crate::metrics::Metrics;
 
@@ -90,6 +90,7 @@ pub struct PushRecorder {
     db: Db,
     metrics: Arc<Metrics>,
     pending: Arc<Mutex<HashMap<(String, i64), Pending>>>,
+    service_pending: Arc<Mutex<HashMap<(String, i64, String, String), Pending>>>,
     /// 累计 ACK 条数，只用来决定「这一条要不要打日志」。
     acks: Arc<std::sync::atomic::AtomicU64>,
     /// 灰度冻结的判定窗口，按空间。
@@ -104,6 +105,7 @@ impl PushRecorder {
             db,
             metrics,
             pending: Arc::new(Mutex::new(HashMap::new())),
+            service_pending: Arc::new(Mutex::new(HashMap::new())),
             acks: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             windows: Arc::new(std::sync::Mutex::new(HashMap::new())),
             frozen: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
@@ -115,7 +117,11 @@ impl PushRecorder {
         match feedback {
             // 新订阅、过期 nonce、无效请求：不是回执，不统计
             Feedback::None => {}
-            Feedback::Ack { type_url, version } => {
+            Feedback::Ack {
+                type_url,
+                version,
+                service_ids,
+            } => {
                 let Some(version) = parse_version(version) else {
                     return; // 空版本或非法版本：统计不到具体版本上
                 };
@@ -133,6 +139,14 @@ impl PushRecorder {
                     .or_default()
                     .acks += 1;
                 drop(pending);
+                self.record_service_feedback(
+                    namespace_id,
+                    version,
+                    type_url,
+                    service_ids.clone(),
+                    None,
+                )
+                .await;
                 // 正常确认按采样记：既能看到「通道活着、推到哪一版」，又不淹日志
                 let seen = self.acks.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
                 if seen.is_multiple_of(ACK_SAMPLE) {
@@ -150,6 +164,7 @@ impl PushRecorder {
                 type_url,
                 version,
                 message,
+                service_ids,
             } => {
                 let Some(version) = parse_version(version) else {
                     return;
@@ -182,7 +197,43 @@ impl PushRecorder {
                 entry.trim();
                 // 放锁再判定：冻结要写库，别让攒批队列等着
                 drop(pending);
+                self.record_service_feedback(
+                    namespace_id,
+                    version,
+                    type_url,
+                    service_ids.clone(),
+                    Some(message),
+                )
+                .await;
                 self.watch_gray(namespace_id, false).await;
+            }
+        }
+    }
+
+    async fn record_service_feedback(
+        &self,
+        namespace_id: &str,
+        version: i64,
+        type_url: &str,
+        service_ids: Vec<String>,
+        message: Option<&str>,
+    ) {
+        let mut pending = self.service_pending.lock().await;
+        for service_id in service_ids {
+            let entry = pending
+                .entry((
+                    namespace_id.to_string(),
+                    version,
+                    type_url.to_string(),
+                    service_id,
+                ))
+                .or_default();
+            if let Some(message) = message {
+                entry.nacks += 1;
+                *entry.errors.entry(message.to_string()).or_insert(0) += 1;
+                entry.trim();
+            } else {
+                entry.acks += 1;
             }
         }
     }
@@ -300,6 +351,37 @@ impl PushRecorder {
                     .absorb(batch);
             }
         }
+
+        let service_drained: Vec<((String, i64, String, String), Pending)> = {
+            let mut pending = self.service_pending.lock().await;
+            std::mem::take(&mut *pending).into_iter().collect()
+        };
+        let mut service_rows = Vec::with_capacity(service_drained.len());
+        let mut service_batches = Vec::with_capacity(service_drained.len());
+        for (key, batch) in service_drained {
+            let (namespace_id, version, type_url, service_id) = key.clone();
+            service_rows.push(ServicePushResult {
+                namespace_id,
+                version,
+                type_url,
+                service_id,
+                ack_count: batch.acks,
+                nack_count: batch.nacks,
+                nack_summary: batch.summary(),
+            });
+            service_batches.push((key, batch));
+        }
+        if let Err(err) = push_result::record_service_many(&self.db, &service_rows).await {
+            warn!(
+                rows = service_rows.len(),
+                error = %err,
+                "服务级推送结果落库失败，留到下一轮重试"
+            );
+            let mut pending = self.service_pending.lock().await;
+            for (key, batch) in service_batches {
+                pending.entry(key).or_default().absorb(batch);
+            }
+        }
     }
 
     /// 定时落库，直到进程停掉。
@@ -352,14 +434,24 @@ mod tests {
         Feedback::Ack {
             type_url: ALL_TYPES[3].to_string(),
             version: version.to_string(),
+            service_ids: Vec::new(),
         }
     }
 
-    fn nack(version: &str, message: &str) -> Feedback {
+    fn ack_for_service(version: &str, service_id: &str) -> Feedback {
+        Feedback::Ack {
+            type_url: ALL_TYPES[3].to_string(),
+            version: version.to_string(),
+            service_ids: vec![service_id.to_string()],
+        }
+    }
+
+    fn nack_for_service(version: &str, message: &str, service_id: &str) -> Feedback {
         Feedback::Nack {
             type_url: ALL_TYPES[3].to_string(),
             version: version.to_string(),
             message: message.to_string(),
+            service_ids: vec![service_id.to_string()],
         }
     }
 
@@ -455,22 +547,52 @@ mod tests {
         )
         .await
         .expect("建空间失败");
+        let service = xdsd_store::service::ensure(&db, &namespace.id, "push-target")
+            .await
+            .expect("创建服务失败");
+        // 第二个服务用于验证一次 flush 内多行批量写入，以及「无摘要」那一行
+        let other_service = xdsd_store::service::ensure(&db, &namespace.id, "push-other")
+            .await
+            .expect("创建第二个服务失败");
 
         let metrics = Arc::new(Metrics::default());
         let recorder = PushRecorder::new(db.clone(), metrics.clone());
         let version = "1700000000123456";
 
         recorder
-            .record(&namespace.id, "proxy-1", &ack(version))
+            .record(
+                &namespace.id,
+                "proxy-1",
+                &ack_for_service(version, &service.id),
+            )
             .await;
         recorder
-            .record(&namespace.id, "proxy-2", &ack(version))
+            .record(
+                &namespace.id,
+                "proxy-2",
+                &ack_for_service(version, &service.id),
+            )
             .await;
         recorder
-            .record(&namespace.id, "proxy-2", &nack(version, "vhost 为空"))
+            .record(
+                &namespace.id,
+                "proxy-2",
+                &nack_for_service(version, "vhost 为空", &service.id),
+            )
             .await;
         recorder
-            .record(&namespace.id, "proxy-3", &nack(version, "vhost 为空"))
+            .record(
+                &namespace.id,
+                "proxy-3",
+                &nack_for_service(version, "vhost 为空", &service.id),
+            )
+            .await;
+        recorder
+            .record(
+                &namespace.id,
+                "proxy-1",
+                &ack_for_service(version, &other_service.id),
+            )
             .await;
         // 非回执与空版本不得进统计
         recorder
@@ -488,6 +610,23 @@ mod tests {
         assert_eq!(stored[0].nack_count, 2);
         let summary = stored[0].nack_summary.clone().expect("应有摘要");
         assert!(summary.contains("vhost 为空"), "实际: {summary}");
+
+        let service_results = push_result::list_service(&db, &namespace.id, &service.id, None, 10)
+            .await
+            .expect("查询服务回执失败");
+        assert_eq!(service_results.len(), 1);
+        assert_eq!(service_results[0].ack_count, 2);
+        assert_eq!(service_results[0].nack_count, 2);
+
+        // 同一批里的另一行：没有 NACK 摘要，写回 NULL 而不是 JSON null
+        let other_results =
+            push_result::list_service(&db, &namespace.id, &other_service.id, None, 10)
+                .await
+                .expect("查询第二个服务回执失败");
+        assert_eq!(other_results.len(), 1);
+        assert_eq!(other_results[0].ack_count, 1);
+        assert_eq!(other_results[0].nack_count, 0);
+        assert_eq!(other_results[0].nack_summary, None);
 
         // 第二批：计数累加，摘要换成新窗口的
         recorder

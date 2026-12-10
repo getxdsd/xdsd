@@ -404,7 +404,7 @@ pub async fn deliveries(
 }
 
 /// `POST /api/v1/webhook-hooks/{id}/deliveries/{delivery_id}/retry`：
-/// 手动重投一条失败/待重试的记录（回到队列，尝试次数归零）。
+/// 手动重投一条终态失败的记录（回到队列，尝试次数归零）。
 pub async fn retry_delivery(
     State(ctx): State<Ctx>,
     Path((_id, delivery_id)): Path<(String, String)>,
@@ -412,11 +412,14 @@ pub async fn retry_delivery(
 ) -> Response {
     let _ = request;
     match store::retry_delivery(ctx.db(), &delivery_id).await {
-        Ok(true) => StatusCode::NO_CONTENT.into_response(),
+        Ok(true) => {
+            ctx.webhooks().wake_all().await;
+            StatusCode::NO_CONTENT.into_response()
+        }
         Ok(false) => error_response(
             StatusCode::NOT_FOUND,
             "not_found",
-            "投递记录不存在或已成功投递",
+            "投递记录不存在或不处于失败状态",
         ),
         Err(err) => store_error(err, "重投 webhook 投递"),
     }

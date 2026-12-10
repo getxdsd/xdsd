@@ -8,8 +8,10 @@
 //! 管理面只能在服务登记之后改标签或删掉它——没有实例的服务不是服务，
 //! 不提供「预先声明」。
 
+use sea_orm::sea_query::ArrayType;
 use sea_orm::{
-    ConnectionTrait, DatabaseConnection, DbBackend, DbErr, QueryResult, Statement, TransactionTrait,
+    ConnectionTrait, DatabaseConnection, DbBackend, DbErr, QueryResult, Statement,
+    TransactionTrait, Value,
 };
 use std::fmt;
 
@@ -292,6 +294,36 @@ pub async fn list(
                 WHERE "namespace_id" = $1::uuid ORDER BY "name""#
         ),
         [namespace_id.into()],
+    );
+    let rows = db.query_all_raw(stmt).await.map_err(Error::Db)?;
+    rows.iter().map(map_row).collect()
+}
+
+/// 列出多个空间的服务，供有权限过滤的跨空间汇总使用。
+pub async fn list_for_namespaces(
+    db: &DatabaseConnection,
+    namespace_ids: &[String],
+) -> Result<Vec<ServiceRecord>, Error> {
+    if namespace_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let ids = Value::Array(
+        ArrayType::String,
+        Some(Box::new(
+            namespace_ids
+                .iter()
+                .map(|id| Value::from(id.clone()))
+                .collect(),
+        )),
+    );
+    let stmt = Statement::from_sql_and_values(
+        DbBackend::Postgres,
+        format!(
+            r#"SELECT {COLUMNS} FROM "xdsd"."services"
+                WHERE "namespace_id" = ANY($1::uuid[])
+                ORDER BY "namespace_id", "name""#
+        ),
+        [ids],
     );
     let rows = db.query_all_raw(stmt).await.map_err(Error::Db)?;
     rows.iter().map(map_row).collect()

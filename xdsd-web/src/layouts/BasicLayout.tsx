@@ -23,6 +23,7 @@ import {
   IconDashboard,
   IconHistory,
   IconHome,
+  IconMenu,
   IconSafe,
   IconSettings,
   IconStorage,
@@ -86,6 +87,7 @@ export default function BasicLayout() {
   const { namespaces } = useNamespaces();
   const permissions = useRuntimeStore((state) => state.permissions);
   const [signingOut, setSigningOut] = useState(false);
+  const [navOpen, setNavOpen] = useState(false);
   // 公共页面上选择器显示「上次用过的分组」，跟着用户的选择走
   const [lastGroup, setLastGroup] = useState<string | undefined>(readLastGroup);
 
@@ -97,13 +99,24 @@ export default function BasicLayout() {
   const { nsId, page } = parseGroupPath(pathname);
   const onGroupPage = nsId !== null;
 
+  useEffect(() => {
+    if (!navOpen) return;
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setNavOpen(false);
+    };
+    window.addEventListener("keydown", closeOnEscape);
+    return () => window.removeEventListener("keydown", closeOnEscape);
+  }, [navOpen]);
+
   // 选择器显示什么：分组页面以路径为准；公共页面优先上次选择，否则落到默认空间，
   // 避免首屏「有空间可选但下拉框是空的」。
   const fallbackGroup =
     namespaces?.find((item) => item.isDefault)?.id ?? namespaces?.[0]?.id ?? undefined;
   const selectedGroup = onGroupPage
     ? nsId
-    : (lastGroup && namespaces?.some((item) => item.id === lastGroup) ? lastGroup : fallbackGroup);
+    : lastGroup && namespaces?.some((item) => item.id === lastGroup)
+      ? lastGroup
+      : fallbackGroup;
   const currentGroup = namespaces?.find((item) => item.id === nsId);
 
   // 一个空间都没有：选择器禁用、分组菜单整组置灰（不隐藏，隐藏会让人以为功能没了）
@@ -195,8 +208,9 @@ export default function BasicLayout() {
     return () => window.clearTimeout(timer);
   }, [announcement]);
 
-  // 路由切换：内容区回顶 + 焦点交给新页面标题（懒加载页面还没渲染时补一次重试）
+  // 路由切换：关掉移动端抽屉 + 内容区回顶 + 焦点交给新页面标题（懒加载页面还没渲染时补一次重试）
   useEffect(() => {
+    setNavOpen(false);
     const node = contentRef.current;
     // pathname 是这次聚焦的触发条件本身（同一页内 state 变化不该抢焦点）
     if (!node || !pathname) return;
@@ -238,6 +252,7 @@ export default function BasicLayout() {
     selectedGroup ? `/namespace/${selectedGroup}/${suffix}` : "/namespaces";
 
   const chooseGroup = (next: string) => {
+    setNavOpen(false);
     saveJson(PREFS_KEY, {
       ...loadJson<Record<string, unknown>>(PREFS_KEY, {}),
       namespaceId: next,
@@ -277,6 +292,14 @@ export default function BasicLayout() {
 
       <Header className="app-header flex items-center justify-between gap-4 px-4">
         <div className="app-header__identity flex min-w-0 items-center gap-5">
+          <Button
+            className="app-header__nav-toggle"
+            type="text"
+            aria-label={t("layout.openNavigation")}
+            aria-expanded={navOpen}
+            icon={<IconMenu />}
+            onClick={() => setNavOpen((open) => !open)}
+          />
           <div className="app-header__brand flex shrink-0 items-center gap-3">
             <span
               aria-hidden
@@ -323,7 +346,15 @@ export default function BasicLayout() {
       </Header>
 
       <Layout className="app-workspace-layout min-h-0 flex-1">
-        <Sider width={240} className="app-sider">
+        {navOpen ? (
+          <button
+            type="button"
+            className="app-sider__backdrop"
+            aria-label={t("layout.closeNavigation")}
+            onClick={() => setNavOpen(false)}
+          />
+        ) : null}
+        <Sider width={240} className={`app-sider ${navOpen ? "app-sider--open" : ""}`}>
           <div className="flex h-full min-h-0 flex-col overflow-y-auto pt-4">
             {/* 空间选择只改上下文，不过滤菜单或改动全局页面 */}
             <div className="px-5 pb-1">
@@ -348,7 +379,10 @@ export default function BasicLayout() {
               </p>
               <Menu
                 selectedKeys={publicKey ? [publicKey] : []}
-                onClickMenuItem={(key) => navigate(key)}
+                onClickMenuItem={(key) => {
+                  setNavOpen(false);
+                  navigate(key);
+                }}
               >
                 {globalItems.map((item) => (
                   <Menu.Item key={item.key}>
@@ -376,7 +410,10 @@ export default function BasicLayout() {
               </div>
               <Menu
                 selectedKeys={onGroupPage && page ? [page] : []}
-                onClickMenuItem={(suffix) => navigate(groupTarget(suffix))}
+                onClickMenuItem={(suffix) => {
+                  setNavOpen(false);
+                  navigate(groupTarget(suffix));
+                }}
               >
                 {visiblePages.map((suffix) => {
                   const selected = onGroupPage && page === suffix;
@@ -386,6 +423,8 @@ export default function BasicLayout() {
                     services: IconCloud,
                     configs: IconStorage,
                     policies: IconSafe,
+                    access: IconUserGroup,
+                    activity: IconHistory,
                   }[suffix];
                   return (
                     <Menu.Item key={suffix} disabled={namespaceEmpty}>

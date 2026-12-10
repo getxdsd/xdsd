@@ -16,27 +16,47 @@
  */
 
 import { Tabs } from "@arco-design/web-react";
-import { useParams } from "react-router";
+import { useCallback } from "react";
+import { useParams, useSearchParams } from "react-router";
 
 import PageShell from "@/components/PageShell";
 import { useI18n } from "@/i18n";
 
-// TODO 3个TAB的访问都要体现到路由中，即基于路由来切换页面。
 import BaseConfigsTab from "./base-tab";
 import CombinedTab from "./combined-tab";
 import SecretsTab from "./secrets-tab";
 
+const TAB_KEYS = ["base", "combined", "secrets"] as const;
+
 export default function ConfigsPage() {
   const { nsId = "" } = useParams();
   const { t } = useI18n();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const requestedTab = searchParams.get("tab");
+  const focusId = searchParams.get("focusId");
+  const activeTab =
+    requestedTab && TAB_KEYS.includes(requestedTab as (typeof TAB_KEYS)[number])
+      ? requestedTab
+      : "base";
+  const onTabChange = useCallback(
+    (key: string) => {
+      if (!TAB_KEYS.includes(key as (typeof TAB_KEYS)[number])) return;
+      const next = new URLSearchParams(searchParams);
+      if (key === "base") next.delete("tab");
+      else next.set("tab", key);
+      setSearchParams(next);
+    },
+    [searchParams, setSearchParams],
+  );
+
   return (
     <PageShell title={t("configs.title")} description={t("configs.description")}>
-      <Tabs type="line" size="small">
+      <Tabs type="line" size="small" activeTab={activeTab} onChange={onTabChange}>
         <Tabs.TabPane key="base" title={t("configs.tab.base")}>
-          <BaseConfigsTab nsId={nsId} />
+          <BaseConfigsTab nsId={nsId} focusId={activeTab === "base" ? focusId : null} />
         </Tabs.TabPane>
         <Tabs.TabPane key="combined" title={t("configs.tab.combined")}>
-          <CombinedTab nsId={nsId} />
+          <CombinedTab nsId={nsId} focusId={activeTab === "combined" ? focusId : null} />
         </Tabs.TabPane>
         <Tabs.TabPane key="secrets" title={t("secrets.title")}>
           <SecretsTab nsId={nsId} />

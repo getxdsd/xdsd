@@ -17,9 +17,10 @@ use super::auth::{
     totp_login, totp_regenerate_recovery, totp_start, totp_status, update_profile, ws_ticket,
 };
 use super::{
-    Ctx, audits, availability, avatar, badge, cli, combined, configs, etag, gray, healthz,
-    instance_events, instances, namespaces, not_found, policy, push_results, readyz, require_auth,
-    require_host, roles, secrets, settings, stats, tokens, ui, users, webhook_hooks, ws,
+    Ctx, audits, availability, avatar, badge, cli, combined, configs, dashboard, etag, gray,
+    healthz, instance_events, instances, namespaces, not_found, policy, push_results, readyz,
+    require_auth, require_host, roles, secrets, settings, stats, timeline, tokens, ui, users,
+    webhook_hooks, ws,
 };
 
 /// 管理 HTTP API 与 Web UI 的端口。
@@ -75,6 +76,7 @@ fn router(ctx: Ctx) -> Router {
         .route("/users/{key}/unlock", post(users::unlock))
         // 系统角色：整体替换（界面上是勾选框，提交即最终态）
         .route("/users/{key}/roles", axum::routing::put(users::set_roles))
+        .route("/dashboard", get(dashboard::summary))
         // 运行状况：内存指标的全局视图（与 :9100 同源，控制台不用装 Prometheus）
         .route("/stats", get(stats::global))
         .route("/namespaces/{ns}/stats", get(stats::namespace))
@@ -189,6 +191,10 @@ fn router(ctx: Ctx) -> Router {
             axum::routing::put(policy::save_draft).delete(policy::discard_draft),
         )
         .route(
+            "/namespaces/{ns}/policies/{id}/preview",
+            post(policy::preview),
+        )
+        .route(
             "/namespaces/{ns}/policies/{id}/publish",
             post(policy::publish),
         )
@@ -224,6 +230,12 @@ fn router(ctx: Ctx) -> Router {
         )
         // 推送回执：排障第一问「上一个版本谁没收下、为什么」
         .route("/namespaces/{ns}/push-results", get(push_results::list))
+        .route(
+            "/namespaces/{ns}/services/{id}/push-results",
+            get(push_results::list_service),
+        )
+        // 故障与变更时间线：聚合空间内可见的审计、推送、实例、可用性与 Webhook 记录
+        .route("/namespaces/{ns}/timeline", get(timeline::list))
         // 可用性：列表页的 uptime 色带，一次取当前页所有服务
         .route("/namespaces/{ns}/availability", get(availability::list))
         // 空间自定义角色：策略由矩阵之外的 casbin 行承载，按空间域生效
@@ -425,6 +437,7 @@ mod tests {
             None,
             std::sync::Arc::new(crate::xds::Signals::default()),
             // 实例列表要真注册表才答得出来；多数用例不碰它，接了 Redis 的传 None 即可
+            None,
             None,
         );
         (ctx, db)
@@ -1316,6 +1329,12 @@ mod tests {
     #[tokio::test]
     async fn push_results_lists_newest_first_and_parses_summary() {
         let (ctx, db) = ctx().await;
+        let redis_url = std::env::var(crate::REDIS_URL_KEY).expect("测试需要 REDIS_URL");
+        let registry = xdsd_store::redis::registry::Registry::connect(&redis_url)
+            .await
+            .expect("连接实例注册表失败");
+        let ctx =
+            ctx.with_instance_registry(std::sync::Arc::new(tokio::sync::Mutex::new(registry)));
         let pid = std::process::id();
         let meta = xdsd_store::audit::Meta {
             actor: "test@xdsd.test".into(),
@@ -1350,6 +1369,75 @@ mod tests {
             xdsd_store::namespace::create(&db, &meta, &format!("t-push-{pid}"), None, None, None)
                 .await
                 .expect("建空间失败");
+        let down_service = xdsd_store::service::ensure(&db, &ns.id, "dashboard-down")
+            .await
+            .expect("创建无实例服务失败");
+        let token_expiry = (chrono::Utc::now() + chrono::Duration::days(7)).to_rfc3339();
+        let expiring_token = xdsd_store::proxy_token::issue(
+            &db,
+            &meta,
+            &ns.id,
+            "dashboard-expiring",
+            Some(&token_expiry),
+        )
+        .await
+        .expect("签发即将过期的测试令牌失败");
+        let deletion_ns = xdsd_store::namespace::create(
+            &db,
+            &meta,
+            &format!("t-dashboard-delete-{pid}"),
+            None,
+            None,
+            None,
+        )
+        .await
+        .expect("创建删除作业测试空间失败");
+        let active_deletion = xdsd_store::deletion::start(
+            &db,
+            &deletion_ns,
+            xdsd_store::deletion::Mode::Planned,
+            xdsd_store::deletion::plan_steps(xdsd_store::deletion::Mode::Planned),
+        )
+        .await
+        .expect("创建删除作业失败");
+        let hook = xdsd_store::webhook::create(
+            &db,
+            &meta,
+            &format!("t-dashboard-{pid}"),
+            "url: https://collector.example.test/hook\n",
+            Some("dashboard-test-secret"),
+            &[xdsd_core::webhook::CONFIG_UPDATED.into()],
+        )
+        .await
+        .expect("创建首页 Webhook 测试 hook 失败");
+        let delivery_id = match xdsd_store::webhook::enqueue_one(
+            &db,
+            &hook.record.id,
+            &xdsd_core::webhook::Event {
+                kind: xdsd_core::webhook::EventKind::ConfigUpdated,
+                subject: Some("test-key".into()),
+                namespace_id: ns.id.clone(),
+                namespace_name: ns.name.clone(),
+                data: serde_json::json!({}),
+            },
+            xdsd_store::webhook::DEFAULT_WINDOW_SECS,
+        )
+        .await
+        .expect("入队测试 Webhook 失败")
+        {
+            xdsd_store::webhook::Outcome::Inserted { delivery_id } => delivery_id,
+            xdsd_store::webhook::Outcome::Merged { .. } => panic!("应创建新的投递记录"),
+        };
+        xdsd_store::webhook::record_result(
+            &db,
+            &delivery_id,
+            false,
+            Some("internal transport failure"),
+            Some(500),
+            None,
+        )
+        .await
+        .expect("记录 Webhook 失败结果失败");
 
         for (version, ack, nack, summary) in [
             (
@@ -1373,6 +1461,20 @@ mod tests {
             .await
             .expect("写回执失败");
         }
+        xdsd_store::push_result::record_service(
+            &db,
+            &xdsd_store::push_result::ServicePushResult {
+                namespace_id: ns.id.clone(),
+                version: 100,
+                type_url: xdsd_core::ads::ALL_TYPES[0].to_string(),
+                service_id: down_service.id.clone(),
+                ack_count: 2,
+                nack_count: 1,
+                nack_summary: Some(r#"[{"message":"listener rejected","count":1}]"#.into()),
+            },
+        )
+        .await
+        .expect("写服务级回执失败");
 
         let router = router(ctx.clone());
         let response = router
@@ -1411,6 +1513,230 @@ mod tests {
             "时间是 UTC RFC3339"
         );
 
+        let response = router
+            .clone()
+            .oneshot(request(
+                "GET",
+                &format!(
+                    "/api/v1/namespaces/{}/services/{}/push-results",
+                    ns.id, down_service.id
+                ),
+                auth.clone(),
+                None,
+            ))
+            .await
+            .expect("读取服务级回执失败");
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = body_json(response).await;
+        assert_eq!(body["results"][0]["serviceId"], down_service.id);
+        assert_eq!(body["results"][0]["typeUrl"], xdsd_core::ads::ALL_TYPES[0]);
+        assert_eq!(body["results"][0]["ackCount"], 2);
+        assert_eq!(body["results"][0]["nackCount"], 1);
+        assert_eq!(
+            body["results"][0]["nackSummary"][0]["message"],
+            "listener rejected"
+        );
+
+        let response = router
+            .clone()
+            .oneshot(request("GET", "/api/v1/dashboard", auth.clone(), None))
+            .await
+            .expect("请求失败");
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = body_json(response).await;
+        let failures = body["pushFailures"].as_array().expect("应为数组");
+        let failure = failures
+            .iter()
+            .find(|item| item["namespaceId"] == ns.id)
+            .unwrap_or_else(|| panic!("应包含当前空间的近期 NACK：{body}"));
+        assert_eq!(failure["namespaceName"], ns.name);
+        assert_eq!(failure["version"], 100);
+        assert_eq!(failure["nackCount"], 1);
+        assert!(
+            body["onlineInstances"].as_u64().is_some(),
+            "连接真实注册表后应返回在线实例数量"
+        );
+        assert!(
+            body["serviceHealth"]["down"]
+                .as_u64()
+                .is_some_and(|count| count >= 1)
+        );
+        assert!(
+            body["serviceHealth"]["anomalies"]
+                .as_array()
+                .expect("服务异常应为数组")
+                .iter()
+                .any(|item| item["serviceId"] == down_service.id),
+            "应能从首页直达没有在线实例的服务"
+        );
+        assert!(
+            body["expiringTokens"]
+                .as_array()
+                .expect("即将过期令牌应为数组")
+                .iter()
+                .any(|token| token["tokenId"] == expiring_token.record.id),
+            "系统管理员应看到即将过期的令牌"
+        );
+        assert!(
+            body["deletionJobs"]
+                .as_array()
+                .expect("删除作业应为数组")
+                .iter()
+                .any(|job| job["jobId"] == active_deletion.id),
+            "首页应包含可见空间正在进行的删除作业"
+        );
+        assert!(
+            body["webhookFailures"].as_array().is_some(),
+            "Webhook 失败应始终返回数组"
+        );
+        assert!(
+            body["webhookFailures"]
+                .as_array()
+                .expect("Webhook 失败应为数组")
+                .iter()
+                .any(|item| item["deliveryId"] == delivery_id),
+            "系统管理员应看到失败投递"
+        );
+        assert!(
+            body["webhookFailures"]
+                .as_array()
+                .expect("Webhook 失败应为数组")
+                .iter()
+                .all(|item| item.get("lastError").is_none()),
+            "首页摘要不得泄漏原始失败文本"
+        );
+
+        let hidden_ns = xdsd_store::namespace::create(
+            &db,
+            &meta,
+            &format!("t-push-hidden-{pid}"),
+            None,
+            None,
+            None,
+        )
+        .await
+        .expect("建隔离空间失败");
+        let hidden_service = xdsd_store::service::ensure(&db, &hidden_ns.id, "dashboard-hidden")
+            .await
+            .expect("创建隔离服务失败");
+        let mut hidden_deletion = xdsd_store::deletion::start(
+            &db,
+            &hidden_ns,
+            xdsd_store::deletion::Mode::Forced,
+            xdsd_store::deletion::plan_steps(xdsd_store::deletion::Mode::Forced),
+        )
+        .await
+        .expect("创建隔离删除作业失败");
+        hidden_deletion.phase = xdsd_store::deletion::Phase::Degraded;
+        xdsd_store::deletion::save(&db, &hidden_deletion)
+            .await
+            .expect("写隔离删除作业失败");
+        xdsd_store::push_result::record(
+            &db,
+            &xdsd_store::push_result::PushResult {
+                namespace_id: hidden_ns.id.clone(),
+                version: 300,
+                ack_count: 0,
+                nack_count: 1,
+                nack_summary: Some(r#"[{"message":"hidden failure","count":1}]"#.into()),
+            },
+        )
+        .await
+        .expect("写隔离空间回执失败");
+        let viewer_email = format!("t-push-viewer-{pid}@example.test");
+        let _ = xdsd_store::auth::delete_user(&db, &meta, &viewer_email).await;
+        let viewer =
+            xdsd_store::auth::create_user(&db, &meta, &viewer_email, None, "correct horse")
+                .await
+                .expect("建只读用户失败");
+        let viewer_role = xdsd_store::rbac::resolve_role(&db, Some(&ns.id), "viewer")
+            .await
+            .expect("解析只读角色失败")
+            .expect("应有内置 viewer");
+        xdsd_store::rbac::grant(&db, &meta, &viewer.id, Some(&ns.id), &viewer_role.id)
+            .await
+            .expect("绑定只读角色失败");
+        xdsd_store::rbac::grant(
+            &db,
+            &meta,
+            &viewer.id,
+            Some(&deletion_ns.id),
+            &viewer_role.id,
+        )
+        .await
+        .expect("绑定删除作业空间只读角色失败");
+        let (viewer_token, _) = xdsd_store::auth::issue_token(
+            &db,
+            &viewer.id,
+            "session",
+            std::time::Duration::from_secs(3600),
+            None,
+            None,
+        )
+        .await
+        .expect("签发只读会话失败");
+        let viewer_auth = Some(("authorization", format!("Bearer {}", viewer_token.expose())));
+        let response = router
+            .clone()
+            .oneshot(request("GET", "/api/v1/dashboard", viewer_auth, None))
+            .await
+            .expect("请求失败");
+        assert_eq!(
+            response.status(),
+            StatusCode::OK,
+            "只读用户工作台请求失败：{}",
+            body_text(response).await
+        );
+        let body = body_json(response).await;
+        let failures = body["pushFailures"].as_array().expect("应为数组");
+        assert!(
+            failures.iter().any(|item| item["namespaceId"] == ns.id),
+            "应返回用户可访问空间中的 NACK"
+        );
+        assert!(
+            failures
+                .iter()
+                .all(|item| item["namespaceId"] != hidden_ns.id),
+            "不得泄漏其他空间的 NACK"
+        );
+        let visible_jobs = body["deletionJobs"].as_array().expect("删除作业应为数组");
+        assert!(
+            visible_jobs
+                .iter()
+                .any(|job| job["jobId"] == active_deletion.id),
+            "应返回可见空间中的进行中删除作业"
+        );
+        assert!(
+            visible_jobs
+                .iter()
+                .all(|job| job["jobId"] != hidden_deletion.id),
+            "不得泄漏其他空间的降级删除作业"
+        );
+        assert_eq!(body["serviceHealth"]["total"], 1);
+        assert_eq!(body["serviceHealth"]["down"], 1);
+        assert!(
+            body["serviceHealth"]["anomalies"]
+                .as_array()
+                .expect("服务异常应为数组")
+                .iter()
+                .all(|item| item["serviceId"] != hidden_service.id),
+            "不得泄漏其他空间的服务健康状态"
+        );
+        assert!(
+            body["webhookFailures"]
+                .as_array()
+                .expect("Webhook 失败应为数组")
+                .is_empty(),
+            "无 webhook_hook:read 权限的用户不应看到全局投递失败"
+        );
+        assert!(
+            body["expiringTokens"]
+                .as_array()
+                .expect("即将过期令牌应为数组")
+                .is_empty(),
+            "没有 token:read 权限的用户不应看到令牌到期信息"
+        );
+
         // limit 越界：0 与超过上限都该被拒，而不是静默改成默认值
         for bad in ["0", "501"] {
             let response = router
@@ -1431,7 +1757,236 @@ mod tests {
         }
 
         xdsd_store::namespace::delete(&db, &meta, &ns.id).await.ok();
+        xdsd_store::namespace::delete(&db, &meta, &deletion_ns.id)
+            .await
+            .ok();
         let _ = xdsd_store::auth::delete_user(&db, &meta, &email).await;
+    }
+
+    #[tokio::test]
+    async fn timeline_filters_global_sources_and_paginates_with_cursor() {
+        let (ctx, db) = ctx().await;
+        let router = router(ctx);
+        let meta = xdsd_store::audit::Meta {
+            actor: "test@xdsd.test".into(),
+            client_ip: None,
+        };
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("系统时间异常")
+            .as_nanos()
+            .to_string();
+        let suffix = &nanos[nanos.len() - 10..];
+        let admin_email = format!("t-timeline-admin-{suffix}@example.test");
+        let viewer_email = format!("t-timeline-viewer-{suffix}@example.test");
+        let outsider_email = format!("t-timeline-outsider-{suffix}@example.test");
+
+        let admin = xdsd_store::auth::create_user(&db, &meta, &admin_email, None, "correct horse")
+            .await
+            .expect("建管理员失败");
+        let admin_role = xdsd_store::rbac::resolve_role(&db, None, "admin")
+            .await
+            .expect("解析 admin 角色失败")
+            .expect("应有内置 admin");
+        xdsd_store::rbac::grant(&db, &meta, &admin.id, None, &admin_role.id)
+            .await
+            .expect("授管理员角色失败");
+        let (admin_token, _) = xdsd_store::auth::issue_token(
+            &db,
+            &admin.id,
+            "session",
+            std::time::Duration::from_secs(3600),
+            None,
+            None,
+        )
+        .await
+        .expect("签发管理员会话失败");
+        let admin_auth = Some(("authorization", format!("Bearer {}", admin_token.expose())));
+
+        let viewer =
+            xdsd_store::auth::create_user(&db, &meta, &viewer_email, None, "correct horse")
+                .await
+                .expect("建空间只读用户失败");
+        let outsider =
+            xdsd_store::auth::create_user(&db, &meta, &outsider_email, None, "correct horse")
+                .await
+                .expect("建未授权用户失败");
+        let ns = xdsd_store::namespace::create(
+            &db,
+            &meta,
+            &format!("t-timeline-{suffix}"),
+            None,
+            None,
+            None,
+        )
+        .await
+        .expect("建空间失败");
+        let viewer_role = xdsd_store::rbac::resolve_role(&db, Some(&ns.id), "viewer")
+            .await
+            .expect("解析 viewer 角色失败")
+            .expect("应有内置 viewer");
+        xdsd_store::rbac::grant(&db, &meta, &viewer.id, Some(&ns.id), &viewer_role.id)
+            .await
+            .expect("授空间只读角色失败");
+
+        let (viewer_token, _) = xdsd_store::auth::issue_token(
+            &db,
+            &viewer.id,
+            "session",
+            std::time::Duration::from_secs(3600),
+            None,
+            None,
+        )
+        .await
+        .expect("签发只读用户会话失败");
+        let viewer_auth = Some(("authorization", format!("Bearer {}", viewer_token.expose())));
+        let (outsider_token, _) = xdsd_store::auth::issue_token(
+            &db,
+            &outsider.id,
+            "session",
+            std::time::Duration::from_secs(3600),
+            None,
+            None,
+        )
+        .await
+        .expect("签发未授权用户会话失败");
+        let outsider_auth = Some((
+            "authorization",
+            format!("Bearer {}", outsider_token.expose()),
+        ));
+
+        let base_version = chrono::Utc::now().timestamp_micros();
+        for version in [base_version, base_version + 1] {
+            xdsd_store::push_result::record(
+                &db,
+                &xdsd_store::push_result::PushResult {
+                    namespace_id: ns.id.clone(),
+                    version,
+                    ack_count: 1,
+                    nack_count: 0,
+                    nack_summary: None,
+                },
+            )
+            .await
+            .expect("写入推送回执失败");
+        }
+
+        xdsd_store::namespace::update(
+            &db,
+            &meta,
+            &ns.id,
+            Some(&format!("t-timeline-change-{suffix}")),
+            None,
+        )
+        .await
+        .expect("记录空间审计事件失败");
+
+        let hook = xdsd_store::webhook::create(
+            &db,
+            &meta,
+            &format!("t-timeline-{suffix}"),
+            "url: https://collector.example.test/hook\n",
+            None,
+            &[],
+        )
+        .await
+        .expect("创建 Webhook 失败");
+        let delivery_id = match xdsd_store::webhook::enqueue_one(
+            &db,
+            &hook.record.id,
+            &xdsd_core::webhook::Event {
+                kind: xdsd_core::webhook::EventKind::ConfigUpdated,
+                subject: Some("timeline-test".into()),
+                namespace_id: ns.id.clone(),
+                namespace_name: ns.name.clone(),
+                data: serde_json::json!({}),
+            },
+            xdsd_store::webhook::DEFAULT_WINDOW_SECS,
+        )
+        .await
+        .expect("入队 Webhook 失败")
+        {
+            xdsd_store::webhook::Outcome::Inserted { delivery_id } => delivery_id,
+            xdsd_store::webhook::Outcome::Merged { .. } => panic!("应创建新的投递记录"),
+        };
+        xdsd_store::webhook::record_result(
+            &db,
+            &delivery_id,
+            false,
+            Some("failed"),
+            Some(500),
+            None,
+        )
+        .await
+        .expect("写入 Webhook 结果失败");
+
+        let now = chrono::Utc::now();
+        let from = (now - chrono::Duration::minutes(1))
+            .to_rfc3339_opts(chrono::SecondsFormat::Micros, true);
+        let to = (now + chrono::Duration::minutes(1))
+            .to_rfc3339_opts(chrono::SecondsFormat::Micros, true);
+        let timeline_uri = format!("/api/v1/namespaces/{}/timeline?from={from}&to={to}", ns.id);
+
+        let admin_body = body_json(
+            router
+                .clone()
+                .oneshot(request("GET", &timeline_uri, admin_auth, None))
+                .await
+                .expect("管理员时间线请求失败"),
+        )
+        .await;
+        let admin_events = admin_body["events"]
+            .as_array()
+            .expect("管理员时间线应返回事件数组");
+        for source in ["audit", "push", "webhook"] {
+            assert!(
+                admin_events.iter().any(|event| event["source"] == source),
+                "管理员应看到 {source} 来源事件: {admin_body}"
+            );
+        }
+
+        let first = body_json(
+            router
+                .clone()
+                .oneshot(request(
+                    "GET",
+                    &format!("{timeline_uri}&limit=1"),
+                    viewer_auth.clone(),
+                    None,
+                ))
+                .await
+                .expect("只读用户时间线请求失败"),
+        )
+        .await;
+        assert_eq!(first["events"].as_array().expect("事件应为数组").len(), 1);
+        assert_eq!(first["events"][0]["source"], "push");
+        assert_eq!(first["hasMore"], true);
+        let cursor = first["nextCursor"].as_str().expect("有下一页时应返回游标");
+
+        let second = body_json(
+            router
+                .clone()
+                .oneshot(request(
+                    "GET",
+                    &format!("{timeline_uri}&limit=1&cursor={cursor}"),
+                    viewer_auth,
+                    None,
+                ))
+                .await
+                .expect("时间线下一页请求失败"),
+        )
+        .await;
+        assert_eq!(second["events"].as_array().expect("事件应为数组").len(), 1);
+        assert_eq!(second["events"][0]["source"], "push");
+        assert_ne!(first["events"][0]["id"], second["events"][0]["id"]);
+        assert_eq!(second["hasMore"], false);
+        assert_eq!(second["nextCursor"], serde_json::Value::Null);
+
+        let hidden = router
+            .oneshot(request("GET", &timeline_uri, outsider_auth, None))
+            .await
+            .expect("未授权时间线请求失败");
+        assert_eq!(hidden.status(), StatusCode::NOT_FOUND);
     }
 
     /// 徽章：窗口档位、双语文案、缓存头、路径形状，全程免鉴权。
@@ -1770,12 +2325,25 @@ mod tests {
         assert!(quiet_row["uptime"].is_null(), "{quiet_row}");
         assert_eq!(quiet_row["grade"], "unknown");
 
-        // 超限窗口直接报错，不静默截断
+        // 一年窗口可查询；只返回有观测的天，由调用方补齐未知日期
         let response = router
             .clone()
             .oneshot(request(
                 "GET",
-                &format!("/api/v1/namespaces/{}/availability?days=90", ns.id),
+                &format!("/api/v1/namespaces/{}/availability?days=365", ns.id),
+                auth.clone(),
+                None,
+            ))
+            .await
+            .expect("请求失败");
+        assert_eq!(response.status(), StatusCode::OK);
+
+        // 超过一年直接报错，不静默截断
+        let response = router
+            .clone()
+            .oneshot(request(
+                "GET",
+                &format!("/api/v1/namespaces/{}/availability?days=366", ns.id),
                 auth,
                 None,
             ))
