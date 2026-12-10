@@ -621,68 +621,62 @@ async fn run(database_url: String, redis_url: String, ui_enabled: bool, hosts: H
         }
     });
 
-    // 核心服务或刷新任务意外退出时撤销就绪并停止进程，让外部监督器决定是否重启。
+    // 等「退出信号」与四个常驻任务中的任意一个先结束；核心服务或刷新任务意外退出时
+    // 撤销就绪并停止进程，让外部监督器决定是否重启。
     let mut exit_code = 0;
     let mut exiting_cleanly = false;
-    loop {
-        tokio::select! {
-            signal = shutdown_signal() => {
-                ctx.mark_not_ready();
-                match signal {
-                    Ok(()) => {
-                        info!("收到退出信号，开始停机");
-                        let _ = shutdown_tx.send(true);
-                        exiting_cleanly = true;
-                    }
-                    Err(err) => {
-                        error!("监听退出信号失败：{err}");
-                        exit_code = 1;
-                    }
+    tokio::select! {
+        signal = shutdown_signal() => {
+            ctx.mark_not_ready();
+            match signal {
+                Ok(()) => {
+                    info!("收到退出信号，开始停机");
+                    let _ = shutdown_tx.send(true);
+                    exiting_cleanly = true;
                 }
-                break;
-            }
-            result = async { grpc_task.as_mut().expect("已判定存在").await },
-                if grpc_task.is_some() =>
-            {
-                report_exit("gRPC 服务", result);
-                ctx.mark_not_ready();
-                exit_code = 1;
-                grpc_task = None;
-                break;
-            }
-            result = async { server_task.as_mut().expect("已判定存在").await },
-                if server_task.is_some() =>
-            {
-                report_exit("管理服务", result);
-                ctx.mark_not_ready();
-                exit_code = 1;
-                server_task = None;
-                break;
-            }
-            result = async { refresh_task.as_mut().expect("已判定存在").await },
-                if refresh_task.is_some() =>
-            {
-                match result {
-                    Ok(()) => error!("快照刷新任务在没有退出信号的情况下结束"),
-                    Err(err) => error!("快照刷新任务异常终止：{err}"),
+                Err(err) => {
+                    error!("监听退出信号失败：{err}");
+                    exit_code = 1;
                 }
-                ctx.mark_not_ready();
-                exit_code = 1;
-                refresh_task = None;
-                break;
             }
-            result = async { push_task.as_mut().expect("已判定存在").await },
-                if push_task.is_some() =>
-            {
-                match result {
-                    Ok(()) => error!("推送结果落库任务在没有退出信号的情况下结束"),
-                    Err(err) => error!("推送结果落库任务异常终止：{err}"),
-                }
-                ctx.mark_not_ready();
-                exit_code = 1;
-                push_task = None;
-                break;
+        }
+        result = async { grpc_task.as_mut().expect("已判定存在").await },
+            if grpc_task.is_some() =>
+        {
+            report_exit("gRPC 服务", result);
+            ctx.mark_not_ready();
+            exit_code = 1;
+            grpc_task = None;
+        }
+        result = async { server_task.as_mut().expect("已判定存在").await },
+            if server_task.is_some() =>
+        {
+            report_exit("管理服务", result);
+            ctx.mark_not_ready();
+            exit_code = 1;
+            server_task = None;
+        }
+        result = async { refresh_task.as_mut().expect("已判定存在").await },
+            if refresh_task.is_some() =>
+        {
+            match result {
+                Ok(()) => error!("快照刷新任务在没有退出信号的情况下结束"),
+                Err(err) => error!("快照刷新任务异常终止：{err}"),
             }
+            ctx.mark_not_ready();
+            exit_code = 1;
+            refresh_task = None;
+        }
+        result = async { push_task.as_mut().expect("已判定存在").await },
+            if push_task.is_some() =>
+        {
+            match result {
+                Ok(()) => error!("推送结果落库任务在没有退出信号的情况下结束"),
+                Err(err) => error!("推送结果落库任务异常终止：{err}"),
+            }
+            ctx.mark_not_ready();
+            exit_code = 1;
+            push_task = None;
         }
     }
 

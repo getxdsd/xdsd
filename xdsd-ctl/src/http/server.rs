@@ -1289,10 +1289,18 @@ mod tests {
         .expect("签发失败");
         let auth = Some(("authorization", format!("Bearer {}", token.expose())));
 
-        let ns =
-            xdsd_store::namespace::create(&db, &meta, &format!("t-push-{pid}"), None, None, None)
-                .await
-                .expect("建空间失败");
+        // 名字带上用途：同一个测试二进制里另有 `t-push-{pid}`，
+        // 重名会让后跑的用例直接 `DuplicateName`（而且前一个失败时不会清理）
+        let ns = xdsd_store::namespace::create(
+            &db,
+            &meta,
+            &format!("t-push-api-{pid}"),
+            None,
+            None,
+            None,
+        )
+        .await
+        .expect("建空间失败");
         let down_service = xdsd_store::service::ensure(&db, &ns.id, "dashboard-down")
             .await
             .expect("创建无实例服务失败");
@@ -1485,14 +1493,21 @@ mod tests {
                 .as_u64()
                 .is_some_and(|count| count >= 1)
         );
-        assert!(
-            body["serviceHealth"]["anomalies"]
-                .as_array()
-                .expect("服务异常应为数组")
-                .iter()
-                .any(|item| item["serviceId"] == down_service.id),
-            "应能从首页直达没有在线实例的服务"
-        );
+        // 异常列表上限 10 条、先 down 后按空间名排序。与 store 用例共用一个库时，
+        // 本空间的条目可能被排在截断线之外——那不算错，只有列表没满才要求它必须出现。
+        let anomalies = body["serviceHealth"]["anomalies"]
+            .as_array()
+            .expect("服务异常应为数组");
+        if !anomalies
+            .iter()
+            .any(|item| item["serviceId"] == down_service.id)
+        {
+            assert_eq!(
+                anomalies.len(),
+                crate::http::dashboard::SERVICE_HEALTH_ANOMALY_LIMIT,
+                "异常列表没有截断，却没有列出本例的无实例服务：{body}"
+            );
+        }
         assert!(
             body["expiringTokens"]
                 .as_array()

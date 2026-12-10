@@ -597,7 +597,8 @@ mod tests {
             .expect("查询失败");
         assert_eq!(stored.len(), 1);
         assert_eq!(stored[0].version, 1_700_000_000_123_456);
-        assert_eq!(stored[0].ack_count, 2);
+        // 空间级按版本汇总、不分服务：三次 ack（两次 push-target、一次 push-other）
+        assert_eq!(stored[0].ack_count, 3);
         assert_eq!(stored[0].nack_count, 2);
         let summary = stored[0].nack_summary.clone().expect("应有摘要");
         assert!(summary.contains("vhost 为空"), "实际: {summary}");
@@ -627,16 +628,16 @@ mod tests {
         let stored = push_result::list(&db, &namespace.id, None, 10)
             .await
             .expect("查询失败");
-        assert_eq!(stored[0].ack_count, 3, "同版本必须累加而不是覆盖");
+        assert_eq!(stored[0].ack_count, 4, "同版本必须累加而不是覆盖");
         assert_eq!(stored[0].nack_count, 2);
 
         // 指标按 (空间, 类型) 切分：Prometheus 侧只有类型，空间在内存副本里
         let labels = crate::metrics::KindLabels { kind: "endpoint" };
-        assert_eq!(metrics.ads_acks.get_or_create(&labels).get(), 3);
+        assert_eq!(metrics.ads_acks.get_or_create(&labels).get(), 4);
         assert_eq!(metrics.ads_nacks.get_or_create(&labels).get(), 2);
         let per_ns = metrics.push_stats(Some(&namespace.id));
         assert_eq!(per_ns.len(), 1);
-        assert_eq!(per_ns[0].2.acked, 3);
+        assert_eq!(per_ns[0].2.acked, 4);
         assert_eq!(per_ns[0].2.nacked, 2);
 
         // 时间过滤：未来的起点查不到

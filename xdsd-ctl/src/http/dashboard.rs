@@ -15,7 +15,7 @@ use xdsd_core::dto::{
 use xdsd_store::{deletion, namespace, proxy_token, push_result, rbac, service, webhook};
 
 const PUSH_FAILURE_LIMIT: u64 = 20;
-const SERVICE_HEALTH_ANOMALY_LIMIT: usize = 10;
+pub(crate) const SERVICE_HEALTH_ANOMALY_LIMIT: usize = 10;
 
 /// `GET /api/v1/dashboard`：只返回调用者能读的空间与数据。
 ///
