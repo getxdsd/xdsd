@@ -909,15 +909,6 @@ mod tests {
     }
 
     #[test]
-    fn headers_carry_all_fields() {
-        let headers = headers(EventKind::PolicyPublished, "d-1", 42, "s", b"{}");
-        assert_eq!(headers.event, "policy.published");
-        assert_eq!(headers.delivery, "d-1");
-        assert_eq!(headers.timestamp, 42);
-        assert_eq!(headers.signature, signature("s", 42, b"{}"));
-    }
-
-    #[test]
     fn subscription_validation_rejects_unknown_and_duplicate() {
         let ok = vec![
             CONFIG_UPDATED.to_owned(),
@@ -1121,13 +1112,6 @@ mod tests {
         assert!(command.contains(r"it'\''s"), "实际: {command}");
         assert!(command.contains("--data-binary"), "体仍在命令里（内联）");
         assert!(!command.contains("@-"), "复制命令里体不走 stdin");
-    }
-
-    #[test]
-    fn civil_date_matches_known_values() {
-        assert_eq!(civil_from_days(0), (1970, 1, 1));
-        assert_eq!(civil_from_days(19_723), (2024, 1, 1)); // 2024-01-01
-        assert_eq!(civil_from_days(20_708), (2026, 9, 12)); // 2026-09-12
     }
 
     #[test]

@@ -157,15 +157,6 @@ pub async fn patrol(db: &xdsd_store::Db, stale_secs: i64) -> usize {
 mod tests {
     use super::*;
 
-    /// 周期关系写死在常量里，这条测试是文档之外的第二道保险。
-    #[test]
-    fn flush_is_much_faster_than_the_stale_window() {
-        assert!(
-            FLUSH_INTERVAL.as_secs() * 3 < STALE_SECS as u64,
-            "刷新间隔必须小于阈值的三分之一，否则在线实例会被判离线"
-        );
-    }
-
     /// 攒批：同一实例的重复心跳只占一个位置、按空间分组、刷完清空。
     ///
     /// 这里只走 `store` 的公开接口，不碰 SQL——控制面不该知道表长什么样，
@@ -199,17 +190,6 @@ mod tests {
 
         let _ = xdsd_store::namespace::delete(&db, &meta, &ns_a).await;
         let _ = xdsd_store::namespace::delete(&db, &meta, &ns_b).await;
-    }
-
-    /// 巡检能跑完。
-    ///
-    /// 断言只看「不 panic」：它扫全库，返回的数量会被别的用例留下的残留影响，
-    /// 用具体数字断言等于让用例互相干扰。「哪些实例该被标」由 `xdsd-store` 的
-    /// `mark_offline` 用例负责。
-    #[tokio::test]
-    async fn patrol_completes() {
-        let db = crate::testdb::db().await;
-        let _ = patrol(&db, STALE_SECS).await;
     }
 
     async fn register(

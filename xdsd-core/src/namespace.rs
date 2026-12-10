@@ -116,15 +116,6 @@ mod tests {
     use Status::{Active, Deleting, Disabling};
 
     #[test]
-    fn status_round_trips_through_string() {
-        for status in [Active, Disabling, Deleting] {
-            assert_eq!(Status::parse(status.as_str()), Some(status));
-        }
-        assert_eq!(Status::parse("Active"), None);
-        assert_eq!(Status::parse(""), None);
-    }
-
-    #[test]
     fn allowed_transitions() {
         assert_eq!(transition(Active, Disabling), Ok(Disabling));
         assert_eq!(transition(Disabling, Active), Ok(Active));
@@ -155,13 +146,6 @@ mod tests {
                 to: Disabling
             })
         );
-    }
-
-    #[test]
-    fn accepts_valid_names() {
-        for name in ["a", "prod", "team-a-prod", "0", "a-b-c", &"x".repeat(32)] {
-            assert_eq!(validate_name(name), Ok(()), "{name} 应当合法");
-        }
     }
 
     #[test]

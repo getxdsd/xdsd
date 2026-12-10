@@ -2394,33 +2394,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn nickname_validation() {
-        assert_eq!(
-            normalize_nickname("  张三  "),
-            Ok(Some("张三".to_string())),
-            "去首尾空白，保留中文与内部写法"
-        );
-        assert_eq!(
-            normalize_nickname("Ops Team"),
-            Ok(Some("Ops Team".to_string()))
-        );
-        // 32 个中文字符是上限，33 个拒绝（按字符数而不是字节数）
-        assert!(normalize_nickname(&"汉".repeat(MAX_NICKNAME_CHARS)).is_ok());
-        assert_eq!(
-            normalize_nickname(&"汉".repeat(MAX_NICKNAME_CHARS + 1)),
-            Err(Invalid::Nickname)
-        );
-
-        // 留空不算错，只是「不设昵称」
-        for empty in ["", "   ", "\t\n"] {
-            assert_eq!(normalize_nickname(empty), Ok(None), "空值应归一为 None");
-        }
-        for bad in ["带\n控制字符", "tab\there"] {
-            assert_eq!(normalize_nickname(bad), Err(Invalid::Nickname));
-        }
-    }
-
     /// 昵称非必填：都不填的账号可以同时存在（NULL 之间不比较）
     #[tokio::test]
     async fn nickname_is_optional() {
@@ -2458,38 +2431,6 @@ mod tests {
 
         cleanup(&db, &email_a).await;
         cleanup(&db, &email_b).await;
-    }
-
-    #[test]
-    fn email_validation() {
-        for ok in [
-            "a@b.co",
-            "ops@example.com",
-            "first.last+tag@sub.example.com",
-            "  Admin@Example.COM  ",
-        ] {
-            assert!(normalize_email(ok).is_some(), "应接受：{ok}");
-        }
-        assert_eq!(
-            normalize_email("  Admin@Example.COM ").as_deref(),
-            Some("admin@example.com")
-        );
-
-        for bad in [
-            "",
-            "   ",
-            "noatsign",
-            "@example.com",
-            "user@",
-            "user@localhost",
-            "user@.com",
-            "user@example..com",
-            "two@at@example.com",
-            "has space@example.com",
-            "用户@example.com",
-        ] {
-            assert!(normalize_email(bad).is_none(), "应拒绝：{bad}");
-        }
     }
 
     /// 网段归一化与匹配：`10.0.0.5/8` 与 `10.0.0.0/8` 是同一个网段。

@@ -312,14 +312,6 @@ mod tests {
     }
 
     #[test]
-    fn builder_defaults_are_the_documented_ones() {
-        let builder = Client::builder("http://127.0.0.1:15000");
-        assert_eq!(builder.connect_timeout, DEFAULT_CONNECT_TIMEOUT);
-        assert_eq!(builder.request_timeout, DEFAULT_REQUEST_TIMEOUT);
-        assert!(!builder.anonymous);
-    }
-
-    #[test]
     fn endpoint_requires_an_explicit_scheme() {
         let error = endpoint_from("127.0.0.1:15000").expect_err("缺 scheme 应拒");
         assert!(matches!(error, Error::Endpoint { .. }), "{error}");

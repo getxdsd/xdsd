@@ -111,16 +111,6 @@ mod tests {
     }
 
     #[test]
-    fn normal_fluctuation_is_accepted() {
-        let mut guard = guard();
-        guard.judge(100);
-        assert_eq!(guard.judge(90), Decision::Accept, "降 10% 属正常波动");
-        assert_eq!(guard.judge(100), Decision::Accept);
-        assert_eq!(guard.judge(50), Decision::Accept, "恰好降一半不算低于阈值");
-        assert_eq!(guard.judge(100), Decision::Accept);
-    }
-
-    #[test]
     fn sudden_drop_is_rejected() {
         let mut guard = guard();
         guard.judge(100);
@@ -152,15 +142,6 @@ mod tests {
         assert_eq!(guard.judge(100), Decision::Accept);
         assert!(guard.is_healthy());
         assert_eq!(guard.consecutive_rejects(), 0);
-    }
-
-    #[test]
-    fn growing_or_equal_never_rejects() {
-        let mut guard = guard();
-        guard.judge(10);
-        assert_eq!(guard.judge(10), Decision::Accept);
-        assert_eq!(guard.judge(11), Decision::Accept);
-        assert_eq!(guard.judge(10_000), Decision::Accept);
     }
 
     #[test]

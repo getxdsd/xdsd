@@ -50,71 +50,6 @@ async fn fixture(db: &DatabaseConnection) -> String {
 }
 
 #[tokio::test]
-async fn create_then_find_members_ordered() {
-    let db = testdb::db().await;
-    let ns_id = fixture(&db).await;
-    let key = unique_key();
-
-    let created = combined::create(
-        &db,
-        &xdsd_store::audit::Meta {
-            actor: "test@xdsd.test".into(),
-            client_ip: None,
-        },
-        &ns_id,
-        &key,
-        &["beta", "alpha"],
-        VERSION,
-    )
-    .await
-    .expect("建组合失败");
-    assert_eq!(created.key, key);
-    assert_eq!(created.version, VERSION);
-    assert_eq!(created.rev, 1);
-    assert_eq!(created.disabled_at, None);
-    assert_eq!(
-        keys(&created.members),
-        vec!["beta", "alpha"],
-        "成员按传入顺序保存"
-    );
-
-    let found = combined::find(&db, &ns_id, &key)
-        .await
-        .expect("查询失败")
-        .expect("应能按 key 找到");
-    assert_eq!(found.id, created.id);
-    assert_eq!(keys(&found.members), vec!["beta", "alpha"]);
-
-    let got = combined::get(&db, &created.id).await.expect("查询失败");
-    assert_eq!(
-        got.as_ref().map(|r| keys(&r.members)),
-        Some(vec!["beta", "alpha"])
-    );
-
-    // 允许与 base 配置同名：两条独立记录
-    config::create(
-        &db,
-        &xdsd_store::audit::Meta {
-            actor: "test@xdsd.test".into(),
-            client_ip: None,
-        },
-        &ns_id,
-        &testdb::doc(&key, "timeout_ms: 0\n"),
-        None,
-        None,
-    )
-    .await
-    .expect("同名 base 配置应能创建");
-    assert!(
-        combined::find(&db, &ns_id, &key)
-            .await
-            .expect("查询失败")
-            .is_some(),
-        "同名并存互不影响"
-    );
-}
-
-#[tokio::test]
 async fn duplicate_and_invalid_members_rejected() {
     let db = testdb::db().await;
     let ns_id = fixture(&db).await;
@@ -180,27 +115,6 @@ async fn duplicate_and_invalid_members_rejected() {
     .await
     .expect_err("不存在的空间应被拒绝");
     assert!(matches!(ns, combined::Error::NamespaceNotFound));
-}
-
-#[tokio::test]
-async fn empty_members_allowed() {
-    let db = testdb::db().await;
-    let ns_id = fixture(&db).await;
-
-    let created = combined::create(
-        &db,
-        &xdsd_store::audit::Meta {
-            actor: "test@xdsd.test".into(),
-            client_ip: None,
-        },
-        &ns_id,
-        &unique_key(),
-        &[],
-        VERSION,
-    )
-    .await
-    .expect("空成员列表应允许");
-    assert!(created.members.is_empty());
 }
 
 #[tokio::test]

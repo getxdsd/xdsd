@@ -389,40 +389,32 @@ mod tests {
     }
 
     #[test]
-    fn service_without_live_instances_is_down() {
+    fn classifies_service_health() {
+        let empty = HashMap::new();
         assert_eq!(
-            current_service_health("ns", "svc", &[], Some(&HashMap::new())),
-            (xdsd_core::availability::State::Down, 0, 0)
+            current_service_health("ns", "svc", &[], Some(&empty)),
+            (xdsd_core::availability::State::Down, 0, 0),
+            "没有存活实例 = down"
         );
-    }
 
-    #[test]
-    fn service_with_only_unknown_probes_is_unknown() {
-        let instances = [instance("one", true)];
+        let unknown = [instance("one", true)];
         assert_eq!(
-            current_service_health("ns", "svc", &instances, Some(&HashMap::new())).0,
-            xdsd_core::availability::State::Unknown
+            current_service_health("ns", "svc", &unknown, Some(&empty)).0,
+            xdsd_core::availability::State::Unknown,
+            "只有未回报的探测 = unknown"
         );
-    }
 
-    #[test]
-    fn probe_failures_distinguish_degraded_and_down() {
-        let instances = [instance("one", true), instance("two", true)];
-        let partial = HashMap::from([
-            (("ns".into(), "svc".into(), "one".into()), true),
-            (("ns".into(), "svc".into(), "two".into()), false),
-        ]);
+        let two = [instance("one", true), instance("two", true)];
+        let key = |id: &str| ("ns".to_string(), "svc".to_string(), id.to_string());
+        let partial = HashMap::from([(key("one"), true), (key("two"), false)]);
         assert_eq!(
-            current_service_health("ns", "svc", &instances, Some(&partial)).0,
+            current_service_health("ns", "svc", &two, Some(&partial)).0,
             xdsd_core::availability::State::Degraded
         );
 
-        let failed = HashMap::from([
-            (("ns".into(), "svc".into(), "one".into()), false),
-            (("ns".into(), "svc".into(), "two".into()), false),
-        ]);
+        let failed = HashMap::from([(key("one"), false), (key("two"), false)]);
         assert_eq!(
-            current_service_health("ns", "svc", &instances, Some(&failed)).0,
+            current_service_health("ns", "svc", &two, Some(&failed)).0,
             xdsd_core::availability::State::Down
         );
     }

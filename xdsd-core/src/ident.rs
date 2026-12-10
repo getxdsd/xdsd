@@ -18,23 +18,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn accepts_dotted_and_dashed() {
-        assert!(valid("app.yaml"));
-        assert!(valid("svc-a_1"));
-        assert!(valid("A"));
-    }
-
-    #[test]
-    fn rejects_separators_and_spaces() {
-        assert!(!valid(""));
-        assert!(!valid("a/b"));
-        assert!(!valid("a:b"));
-        assert!(!valid("a b"));
-        assert!(!valid("a@b"));
-    }
-
-    #[test]
-    fn rejects_too_long() {
+    fn enforces_charset_and_length() {
+        for ok in ["A", "app.yaml", "svc-a_1"] {
+            assert!(valid(ok), "{ok} 应合法");
+        }
+        for bad in ["", "a/b", "a:b", "a b", "a@b"] {
+            assert!(!valid(bad), "{bad} 应被拒");
+        }
         assert!(valid(&"a".repeat(IDENT_MAX_LEN)));
         assert!(!valid(&"a".repeat(IDENT_MAX_LEN + 1)));
     }

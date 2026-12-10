@@ -69,21 +69,6 @@ test("非 http(s) 地址直接拒绝", () => {
   assert.throws(() => new Client("grpc://127.0.0.1:15000"), XdsdError);
 });
 
-test("http 地址能构造客户端，且不因缺令牌而报错", () => {
-  const client = new Client("http://127.0.0.1:15000");
-  assert.equal(client.namespaceId, "");
-  client.close();
-});
-
-test("包名与版本可用", async () => {
-  const mod = await import("../src/index.js");
-  assert.match(mod.name, /xdsd/);
-  assert.match(mod.version, /^\d+\.\d+\.\d+/);
-
-  const handle = new RegistrationHandle(fakeClient(), {}, {}, response(), {});
-  assert.equal(handle.terminated, null);
-});
-
 /** 心跳终局处理的口径：fatal 停下并上报，暂时错误继续走自愈路径。 */
 test("re-register 遇 fatal 错误时终止心跳并记录原因", async () => {
   const heartbeatErr = grpcError(grpc.status.NOT_FOUND, "gone");

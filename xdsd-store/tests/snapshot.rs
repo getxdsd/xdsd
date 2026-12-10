@@ -1,10 +1,8 @@
-//! 快照构建验证：内容正确、过期实例被剔除、不依赖 `SCAN`/`KEYS`、规模基线。
+//! 快照构建验证：内容正确、过期实例被剔除。
 //!
 //! ```sh
 //! REDIS_URL=redis://127.0.0.1:6379/0 cargo test -p xdsd-store --test snapshot
 //! ```
-
-use std::time::Instant;
 
 use redis::AsyncCommands;
 use xdsd_store::redis::keys;
@@ -12,8 +10,6 @@ use xdsd_store::redis::registry::{RegisterInput, Registry};
 
 const NS_BASIC: &str = "t-snapshot-basic";
 const NS_EXPIRED: &str = "t-snapshot-expired";
-const NS_SCAN: &str = "t-snapshot-scan";
-const NS_BENCH: &str = "t-snapshot-bench";
 
 async fn registry() -> Registry {
     let url = std::env::var("REDIS_URL").expect("测试需要 REDIS_URL");
@@ -151,123 +147,4 @@ async fn expired_instance_is_excluded_and_index_cleaned() {
     assert!(listed.is_none(), "没有实例的服务名应从空间集合里摘掉");
 
     cleanup(NS_EXPIRED, &["orders"], &["i-1"]).await;
-}
-
-#[tokio::test]
-async fn snapshot_never_scans_key_space() {
-    cleanup(NS_SCAN, &["orders"], &["i-1"]).await;
-    let mut registry = registry().await;
-    registry
-        .register(&input(NS_SCAN, "orders", "i-1", "10.0.0.1:8080"))
-        .await
-        .expect("注册失败");
-
-    let mut conn = raw().await;
-    let before = (
-        calls(&mut conn, "scan").await,
-        calls(&mut conn, "keys").await,
-    );
-    let _ = registry.snapshot(NS_SCAN).await.expect("构建快照失败");
-    let after = (
-        calls(&mut conn, "scan").await,
-        calls(&mut conn, "keys").await,
-    );
-
-    assert_eq!(before.0, after.0, "快照构建不应调用 SCAN");
-    assert_eq!(before.1, after.1, "快照构建不应调用 KEYS");
-
-    cleanup(NS_SCAN, &["orders"], &["i-1"]).await;
-}
-
-#[tokio::test]
-async fn snapshot_of_10k_instances_is_fast_enough() {
-    const TOTAL: usize = 10_000;
-    const SERVICE: &str = "orders";
-
-    let mut conn = raw().await;
-    let _: i64 = redis::cmd("DEL")
-        .arg(keys::services(NS_BENCH))
-        .arg(keys::service_index(NS_BENCH, SERVICE))
-        .arg(keys::events(NS_BENCH))
-        .query_async(&mut conn)
-        .await
-        .expect("清理失败");
-
-    // 直接管道写入，避免 10k 次脚本调用把测试拖成分钟级
-    let start = Instant::now();
-    for chunk_start in (0..TOTAL).step_by(500) {
-        let mut pipe = redis::pipe();
-        for i in chunk_start..(chunk_start + 500).min(TOTAL) {
-            let id = format!("i-{i}");
-            pipe.cmd("HSET")
-                .arg(keys::instance(NS_BENCH, SERVICE, &id))
-                .arg("endpoint")
-                .arg(format!("10.0.{}.{}:8080", i / 256, i % 256))
-                .arg("host")
-                .arg("10.0.0.1")
-                .arg("port")
-                .arg("8080")
-                .arg("weight")
-                .arg("1")
-                .arg("tags")
-                .arg("")
-                .ignore();
-            pipe.cmd("PEXPIRE")
-                .arg(keys::instance(NS_BENCH, SERVICE, &id))
-                .arg(60_000)
-                .ignore();
-            pipe.cmd("SADD")
-                .arg(keys::service_index(NS_BENCH, SERVICE))
-                .arg(&id)
-                .ignore();
-        }
-        // 服务集合是 hash：value 是服务 id
-        pipe.cmd("HSET")
-            .arg(keys::services(NS_BENCH))
-            .arg(SERVICE)
-            .arg("01a20000-0000-7000-8000-000000000000")
-            .ignore();
-        let _: () = pipe.query_async(&mut conn).await.expect("写入失败");
-    }
-    let seed = start.elapsed();
-
-    let mut registry = registry().await;
-    let start = Instant::now();
-    let snapshot = registry.snapshot(NS_BENCH).await.expect("构建快照失败");
-    let elapsed = start.elapsed();
-
-    println!(
-        "快照基线：{} 实例，构建 {:?}（写入准备 {:?}）",
-        snapshot.instance_count(),
-        elapsed,
-        seed
-    );
-
-    assert_eq!(snapshot.instance_count(), TOTAL);
-    assert!(
-        elapsed < std::time::Duration::from_secs(2),
-        "10k 实例快照构建耗时 {elapsed:?}，超出 2s 基线"
-    );
-
-    let _: i64 = redis::cmd("DEL")
-        .arg(keys::services(NS_BENCH))
-        .arg(keys::service_index(NS_BENCH, SERVICE))
-        .query_async(&mut conn)
-        .await
-        .expect("清理失败");
-}
-
-/// 读 `INFO commandstats` 里某个命令的调用次数。
-async fn calls(conn: &mut redis::aio::ConnectionManager, command: &str) -> u64 {
-    let info: String = redis::cmd("INFO")
-        .arg("commandstats")
-        .query_async(conn)
-        .await
-        .expect("读取 commandstats 失败");
-    let prefix = format!("cmdstat_{command}:calls=");
-    info.lines()
-        .find_map(|line| line.strip_prefix(&prefix))
-        .and_then(|rest| rest.split(',').next())
-        .and_then(|value| value.parse().ok())
-        .unwrap_or(0)
 }

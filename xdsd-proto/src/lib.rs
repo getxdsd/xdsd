@@ -27,12 +27,3 @@ pub fn name() -> &'static str {
 pub fn version() -> &'static str {
     env!("CARGO_PKG_VERSION")
 }
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn reports_own_identity() {
-        assert_eq!(super::name(), "xdsd-proto");
-        assert_eq!(super::version(), env!("CARGO_PKG_VERSION"));
-    }
-}

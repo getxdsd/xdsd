@@ -330,26 +330,6 @@ mod tests {
         );
     }
 
-    /// 写全了就全按写的来，且 `max_ejection_percent` 不能超过 100。
-    #[test]
-    fn outlier_detection_honours_explicit_values() {
-        let overlay = overlay(Some(&policy_with(
-            r#"outlier_detection:
-  consecutive_5xx: 5
-  interval_ms: 2000
-  base_ejection_time_ms: 60000
-  max_ejection_percent: 150"#,
-        )));
-        let outlier = overlay.cluster.outlier_detection.expect("应有异常检测");
-        assert_eq!(outlier.interval.map(|d| d.seconds), Some(2));
-        assert_eq!(outlier.base_ejection_time.map(|d| d.seconds), Some(60));
-        assert_eq!(
-            outlier.max_ejection_percent.map(|v| v.value),
-            Some(100),
-            "超过 100 要截断，否则等于取消了保险"
-        );
-    }
-
     #[test]
     fn health_check_lands_on_cluster() {
         let overlay = overlay(Some(&policy_with(

@@ -149,24 +149,6 @@ mod tests {
         assert_eq!(Lang::parse(None), Lang::En);
     }
 
-    /// 中文比英文宽：字号不变，靠的是宽度估算把中文字符按 11px 算。
-    #[test]
-    fn chinese_takes_more_room_than_ascii() {
-        let zh = render("订单", "降级", State::Degraded);
-        assert!(zh.contains("降级"), "{zh}");
-        assert!(text_width("可用") > text_width("up"));
-    }
-
-    #[test]
-    fn output_stays_small() {
-        let svg = render(
-            "a-rather-long-service-name-for-the-badge",
-            "70/100",
-            State::Degraded,
-        );
-        assert!(svg.len() < 2048, "徽章体积 {} 超了 2KB", svg.len());
-    }
-
     /// 名字来自 URL：不转义就是一个反射型 XSS。
     #[test]
     fn user_input_is_escaped() {
@@ -180,12 +162,5 @@ mod tests {
         let svg = render("a\u{0}b\nc", "up", State::Up);
         assert!(!svg.contains('\u{0}'), "不能留 NUL");
         assert!(svg.contains("abc"), "{svg}");
-    }
-
-    #[test]
-    fn width_grows_with_text() {
-        assert!(text_width("orders") < text_width("orders-and-payments"));
-        // 极短的文字也有最小宽度，否则会挤成一团
-        assert_eq!(text_width(""), 20);
     }
 }

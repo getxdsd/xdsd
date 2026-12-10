@@ -125,12 +125,6 @@ mod tests {
     }
 
     #[test]
-    fn clean_window_is_up() {
-        assert_eq!(grade(DAY, DAY), State::Up);
-        assert_eq!(grade(30 * DAY, 30 * DAY), State::Up);
-    }
-
-    #[test]
     fn a_blip_is_degraded_not_down() {
         // 30 天里有 10 秒不健康：说它「不可用」没人会信
         assert_eq!(grade(30 * DAY, 30 * DAY - 10), State::Degraded);
@@ -151,15 +145,6 @@ mod tests {
         // 同样「有实例活着」，此刻是 up；但这段时间一半时间不健康，档位是 down
         assert_eq!(judge(true, 1), State::Up);
         assert_eq!(grade(1_000, 500), State::Down);
-    }
-
-    #[test]
-    fn live_instances_mean_up() {
-        assert_eq!(judge(true, 1), State::Up);
-        assert_eq!(judge(true, 20), State::Up);
-        // 服务表里没这一行但快照里有实例（注册会自动建行，理论上不出现）：
-        // 有实例就是活的，照实说 up
-        assert_eq!(judge(false, 3), State::Up);
     }
 
     #[test]

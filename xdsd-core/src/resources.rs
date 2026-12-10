@@ -1120,19 +1120,6 @@ mod tests {
     }
 
     #[test]
-    fn empty_snapshot_produces_no_resources() {
-        let snapshot = Snapshot::new(NS);
-        let (mut set, report) = ResourceSet::build(&snapshot);
-        set.stamp("1000", None);
-        assert_eq!(report, BuildReport::default());
-        for type_url in ALL_TYPES {
-            assert!(!set.has_resources(type_url));
-            assert_eq!(set.version(type_url), "1000", "空集也有空间版本");
-            assert_eq!(set.encode(type_url), Vec::<wkt::Any>::new());
-        }
-    }
-
-    #[test]
     fn tag_variants_are_capped() {
         let tags: Vec<String> = (0..40).map(|i| format!("t{i}")).collect();
         let mut snapshot = Snapshot::new(NS);

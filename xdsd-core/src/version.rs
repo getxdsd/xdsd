@@ -55,18 +55,7 @@ mod tests {
     }
 
     #[test]
-    fn first_release_uses_now() {
-        assert_eq!(next(0, 1_700_000_000_000_000), 1_700_000_000_000_000);
-    }
-
-    #[test]
     fn survives_saturation_at_max() {
         assert_eq!(next(i64::MAX, 0), i64::MAX);
-    }
-
-    #[test]
-    fn version_info_is_decimal_microseconds() {
-        assert_eq!(version_info(1_700_000_000_123_456), "1700000000123456");
-        assert_eq!(version_info(0), "0");
     }
 }

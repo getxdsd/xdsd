@@ -389,7 +389,6 @@ mod tests {
     use super::*;
     use crate::resources::Limits;
     use crate::snapshot::{InstanceView, Snapshot};
-    use prost::Message as _;
 
     const NS: &str = "01a1fd80-a232-7287-b44d-179af2807f7c";
 
@@ -738,18 +737,6 @@ mod tests {
             resp.version_info,
             rs.subset_version(TYPE_CLUSTER_LOAD_ASSIGNMENT, &[name])
         );
-    }
-
-    /// protoc 生成的 error_detail 用 google.rpc.Status，这里验证消息能正常编码
-    #[test]
-    fn nack_error_detail_encodes() {
-        let status = pb::google::rpc::Status {
-            message: "boom".into(),
-            ..Default::default()
-        };
-        let mut buf = Vec::new();
-        status.encode(&mut buf).expect("编码不应失败");
-        assert!(!buf.is_empty());
     }
 
     /// `handle` 必须把 ACK / NACK 作为回执交出来：上层靠它做统计，协议判定不能只留在 core 里

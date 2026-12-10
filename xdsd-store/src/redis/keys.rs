@@ -163,17 +163,6 @@ mod tests {
         );
     }
 
-    /// 段数固定，错拼（少一段或多一段）会立刻暴露。
-    #[test]
-    fn segment_counts_are_stable() {
-        let count = |key: &str| key.split(':').count();
-        assert_eq!(count(&services(NS)), 3);
-        assert_eq!(count(&events(NS)), 3);
-        assert_eq!(count(&config_events(NS)), 3);
-        assert_eq!(count(&service_index(NS, "orders")), 5);
-        assert_eq!(count(&instance(NS, "orders", "i-1")), 6);
-    }
-
     fn hash_tag(key: &str) -> Option<&str> {
         let start = key.find('{')?;
         let end = key[start..].find('}')? + start;

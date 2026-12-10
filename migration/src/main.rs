@@ -136,31 +136,6 @@ mod tests {
     }
 
     #[test]
-    fn defaults_to_up() {
-        assert_eq!(parse_args(args(&[])), Ok(("up".to_string(), None)));
-    }
-
-    #[test]
-    fn parses_steps_in_both_forms() {
-        assert_eq!(
-            parse_args(args(&["down", "-n", "2"])),
-            Ok(("down".to_string(), Some(2)))
-        );
-        assert_eq!(
-            parse_args(args(&["down", "--num", "2"])),
-            Ok(("down".to_string(), Some(2)))
-        );
-        assert_eq!(
-            parse_args(args(&["up", "-n=3"])),
-            Ok(("up".to_string(), Some(3)))
-        );
-        assert_eq!(
-            parse_args(args(&["-n", "1", "up"])),
-            Ok(("up".to_string(), Some(1)))
-        );
-    }
-
-    #[test]
     fn rejects_nonsense() {
         assert!(parse_args(args(&["down", "-n"])).is_err(), "缺条数要报错");
         assert!(

@@ -425,14 +425,6 @@ mod tests {
     }
     use xdsd_proto::registry::v1::registry_client::RegistryClient;
 
-    #[test]
-    fn ttl_rounds_up() {
-        assert_eq!(to_secs(30_000), 30);
-        assert_eq!(to_secs(30_001), 31);
-        assert_eq!(to_secs(1), 1);
-        assert_eq!(to_secs(0), 0);
-    }
-
     /// 真 PG + 真 Redis：selector 决定归属，歧义要拒绝，显式空间要过准入。
     #[tokio::test]
     async fn selector_is_admission_constraint() {

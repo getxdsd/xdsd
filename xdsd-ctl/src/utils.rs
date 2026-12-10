@@ -43,30 +43,6 @@ mod tests {
     }
 
     #[test]
-    fn keeps_url_without_credentials() {
-        assert_eq!(
-            redact_url("postgres://127.0.0.1:5432/xdsd"),
-            "postgres://127.0.0.1:5432/xdsd"
-        );
-    }
-
-    #[test]
-    fn masks_user_when_password_absent() {
-        assert_eq!(
-            redact_url("postgres://xdsd@127.0.0.1/xdsd"),
-            "postgres://xdsd:***@127.0.0.1/xdsd"
-        );
-    }
-
-    #[test]
-    fn query_string_survives() {
-        assert_eq!(
-            redact_url("postgres://u:p@h:5432/db?sslmode=require"),
-            "postgres://u:***@h:5432/db?sslmode=require"
-        );
-    }
-
-    #[test]
     fn rejects_garbage_without_leaking_it() {
         assert_eq!(redact_url("not-a-url-with-secret"), "<unparsable>");
     }

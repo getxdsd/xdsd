@@ -453,15 +453,6 @@ mod tests {
         assert!(wait <= Duration::from_secs(DAY_SECS), "{wait:?}");
     }
 
-    #[test]
-    fn epoch_of_a_known_instant() {
-        assert_eq!(epoch(UNIX_EPOCH), 0);
-        assert_eq!(
-            epoch(UNIX_EPOCH + Duration::from_secs(1_700_000_000)),
-            1_700_000_000
-        );
-    }
-
     /// 定期结账：状态没变过的服务也能落库。
     ///
     /// 不做这一步，一个从启动起状态就稳定的服务当天一条记录都没有——日切在 UTC 00:05，

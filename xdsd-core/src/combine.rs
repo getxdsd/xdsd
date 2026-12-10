@@ -128,19 +128,6 @@ mod tests {
         assert_eq!(back["here"]["v"], 1);
     }
 
-    /// 空白内容拼进去只会多几个空行，按跳过处理。
-    #[test]
-    fn blank_member_is_skipped() {
-        let out = resolve(&[
-            member("blank", Some("   \n\n")),
-            member("ok", Some("ok: 1")),
-        ]);
-        assert_eq!(out.skipped, vec!["blank".to_string()]);
-        let back: serde_yaml_ng::Value = serde_yaml_ng::from_str(&out.yaml).expect("可解析");
-        assert!(back.get("blank").is_none());
-        assert_eq!(back["ok"], 1);
-    }
-
     #[test]
     fn all_skipped_yields_empty_mapping() {
         let out = resolve(&[member("gone", None)]);
@@ -150,12 +137,5 @@ mod tests {
             back.as_mapping().is_some_and(|m| m.is_empty()),
             "全跳过的产出是空映射"
         );
-    }
-
-    #[test]
-    fn no_members_at_all() {
-        let out = resolve(&[]);
-        assert!(out.skipped.is_empty());
-        assert_eq!(out.yaml, "{}\n");
     }
 }

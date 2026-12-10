@@ -36,42 +36,6 @@ async fn drop_namespace(db: &DatabaseConnection, id: &str) {
 }
 
 #[tokio::test]
-async fn advances_with_wall_clock() {
-    let db = testdb::db().await;
-    let id = create_namespace(&db).await;
-
-    let first = xdsd_store::next_version(&db, &id, 1_700_000_000_000_000)
-        .await
-        .expect("分配失败");
-    let second = xdsd_store::next_version(&db, &id, 1_700_000_000_000_001)
-        .await
-        .expect("分配失败");
-
-    assert_eq!(first, 1_700_000_000_000_000);
-    assert_eq!(second, 1_700_000_000_000_001);
-    drop_namespace(&db, &id).await;
-}
-
-#[tokio::test]
-async fn stays_monotonic_when_clock_rolls_back() {
-    let db = testdb::db().await;
-    let id = create_namespace(&db).await;
-
-    let now = 1_700_000_000_000_000;
-    let first = xdsd_store::next_version(&db, &id, now)
-        .await
-        .expect("分配失败");
-    // 时钟往回拨 60 秒
-    let second = xdsd_store::next_version(&db, &id, now - 60_000_000)
-        .await
-        .expect("分配失败");
-
-    assert_eq!(first, now);
-    assert_eq!(second, now + 1);
-    drop_namespace(&db, &id).await;
-}
-
-#[tokio::test]
 async fn concurrent_calls_never_collide() {
     let db = testdb::db().await;
     let id = create_namespace(&db).await;

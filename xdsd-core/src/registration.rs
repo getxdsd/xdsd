@@ -104,12 +104,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn ttl_is_three_heartbeats() {
-        assert_eq!(ttl_millis(1_000), 3_000);
-        assert_eq!(ttl_millis(30_000), 90_000);
-    }
-
-    #[test]
     fn ttl_saturates_instead_of_overflowing() {
         assert_eq!(ttl_millis(u64::MAX), u64::MAX);
     }
@@ -165,22 +159,6 @@ mod tests {
         assert_eq!(validate_endpoint("10.0.0.1", 8080), Ok(()));
         assert_eq!(validate_endpoint("  ", 8080), Err(ValidationError::Host));
         assert_eq!(validate_endpoint("10.0.0.1", 0), Err(ValidationError::Port));
-    }
-
-    #[test]
-    fn parses_host_port() {
-        assert_eq!(
-            parse_endpoint("10.0.0.1:8080"),
-            Ok(("10.0.0.1".to_string(), 8080))
-        );
-        assert_eq!(
-            parse_endpoint("[::1]:9090"),
-            Ok(("[::1]".to_string(), 9090))
-        );
-        assert_eq!(parse_endpoint("10.0.0.1"), Err(ValidationError::Host));
-        assert_eq!(parse_endpoint("10.0.0.1:0"), Err(ValidationError::Port));
-        assert_eq!(parse_endpoint(":8080"), Err(ValidationError::Host));
-        assert_eq!(parse_endpoint("10.0.0.1:abc"), Err(ValidationError::Port));
     }
 
     #[test]

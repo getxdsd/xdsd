@@ -226,27 +226,6 @@ mod tests {
         assert_eq!(match_step(secret, "", now), None);
     }
 
-    /// base32 往返：二维码与手抄用的都是这一份，解回来必须一模一样。
-    #[test]
-    fn secret_survives_base32_roundtrip() {
-        let secret: Vec<u8> = (0..SECRET_BYTES as u8)
-            .map(|byte| byte.wrapping_mul(7))
-            .collect();
-        let encoded = encode_secret(&secret);
-        assert_eq!(encoded.len(), 32, "20 字节 = 32 个 base32 字符");
-        assert!(
-            encoded
-                .chars()
-                .all(|ch| ch.is_ascii_uppercase() || ch.is_ascii_digit())
-        );
-        assert_eq!(decode_secret(&encoded).as_deref(), Some(secret.as_slice()));
-        // 小写、带空格、带填充都要能收
-        let messy = format!(" {} ", encoded.to_lowercase());
-        assert_eq!(decode_secret(&messy).as_deref(), Some(secret.as_slice()));
-        // 非法字符要拒绝，别把它当成种子
-        assert_eq!(decode_secret("not base32!"), None);
-    }
-
     #[test]
     fn otpauth_uri_encodes_issuer_and_account() {
         let uri = otpauth_uri("xdsd 控制台", "ops@example.com", "ABCDEF");

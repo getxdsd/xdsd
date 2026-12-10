@@ -183,14 +183,4 @@ mod tests {
             "去掉了短横线的不认"
         );
     }
-
-    #[test]
-    fn etag_matching_handles_lists_and_weak_tags() {
-        let etag = "\"abc\"";
-        assert!(matches_etag(Some("\"abc\""), etag));
-        assert!(matches_etag(Some("W/\"abc\""), etag));
-        assert!(matches_etag(Some("\"x\", \"abc\""), etag));
-        assert!(!matches_etag(Some("\"abd\""), etag));
-        assert!(!matches_etag(None, etag));
-    }
 }

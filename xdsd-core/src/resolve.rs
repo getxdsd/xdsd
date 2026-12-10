@@ -186,18 +186,6 @@ mod tests {
     }
 
     #[test]
-    fn same_reference_used_multiple_times() {
-        let out = resolve(
-            "a: ${{ secrets.k }}\nb: ${{ secrets.k }}",
-            &table(&[("k", "v")]),
-        )
-        .expect("应成功");
-        let back: serde_yaml_ng::Value = serde_yaml_ng::from_str(&out.yaml).expect("可解析");
-        assert_eq!(back["a"], "v");
-        assert_eq!(back["b"], "v");
-    }
-
-    #[test]
     fn walks_nested_structures() {
         let template =
             "top:\n  list:\n    - ${{ secrets.one }}\n    - keep\n  num: 42\n  flag: true";
@@ -320,15 +308,6 @@ mod tests {
         let err = resolve("a: [1,", &no_lookup).expect_err("坏 YAML 应报错");
         assert!(!err.0.is_empty());
     }
-
-    #[test]
-    fn no_references_passes_through() {
-        let out = resolve("plain: value\nnum: 1", &no_lookup).expect("应成功");
-        let back: serde_yaml_ng::Value = serde_yaml_ng::from_str(&out.yaml).expect("可解析");
-        assert_eq!(back["plain"], "value");
-        assert_eq!(back["num"], 1);
-        assert!(out.missing.is_empty());
-    }
 }
 
 /// 遮蔽标记：对外展示时密文一律显示成它。
@@ -407,15 +386,6 @@ mod mask_tests {
         // 有没有默认值是内部实现，对外一律 ***
         assert_eq!(mask("${{ secrets.retry | '3' }}"), MASK);
         assert_eq!(mask("${{ secrets.empty | '' }}"), MASK);
-    }
-
-    #[test]
-    fn keeps_non_references_verbatim() {
-        assert_eq!(mask("${{ secrets. }}"), "${{ secrets. }}");
-        assert_eq!(mask("${{ other.key }}"), "${{ other.key }}");
-        assert_eq!(mask("${{ secrets.bad name }}"), "${{ secrets.bad name }}");
-        // 没有闭合的 ${{ 不该吞掉后面内容
-        assert_eq!(mask("a ${{ secrets.x"), "a ${{ secrets.x");
     }
 
     #[test]

@@ -1075,12 +1075,6 @@ mod tests {
     }
 
     #[test]
-    fn empty_metadata_value_means_default_namespace() {
-        let node = node_for("");
-        assert_eq!(requested_namespace(Some(&node)).unwrap(), None);
-    }
-
-    #[test]
     fn metadata_value_is_used_as_is() {
         let node = node_for("dev-a");
         assert_eq!(

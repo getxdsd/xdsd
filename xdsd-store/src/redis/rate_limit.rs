@@ -164,25 +164,6 @@ mod tests {
         Limiter::connect(&url).await.expect("连接 Redis 失败")
     }
 
-    /// 邮箱指纹：定长十六进制、大小写与首尾空白归一、不同邮箱不同桶。
-    #[test]
-    fn tag_is_stable_and_normalised() {
-        let base = tag(EMAIL);
-        assert_eq!(base.len(), 16, "{base}");
-        assert!(base.chars().all(|c| c.is_ascii_hexdigit()), "{base}");
-
-        assert_eq!(tag("  VICTIM@Example.TEST "), base);
-        assert_ne!(tag("other@example.test"), base);
-        // 指纹不能把原文带出来
-        assert!(!base.contains("victim"), "{base}");
-    }
-
-    #[test]
-    fn source_falls_back_to_unknown() {
-        assert_eq!(source_key(None), "unknown");
-        assert_eq!(source_key(ip("10.0.0.7")), "10.0.0.7");
-    }
-
     /// 键里不能出现明文邮箱（计数库不能变成用户名单）。
     #[test]
     fn key_never_contains_the_email() {

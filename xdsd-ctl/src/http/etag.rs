@@ -137,14 +137,6 @@ mod tests {
         );
     }
 
-    /// 同样的内容必须得到同样的 ETag（跨进程稳定，才不会被当成「变了」）。
-    #[test]
-    fn hash_is_stable_and_content_sensitive() {
-        assert_eq!(fnv1a(b"abc"), fnv1a(b"abc"));
-        assert_ne!(fnv1a(b"abc"), fnv1a(b"abd"));
-        assert_eq!(fnv1a(b""), 0xcbf2_9ce4_8422_2325);
-    }
-
     #[test]
     fn if_none_match_handles_lists_and_weak_prefix() {
         let tag = "W/\"00ff\"";

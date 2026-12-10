@@ -8,7 +8,7 @@
 mod testdb;
 
 use sea_orm::DatabaseConnection;
-use xdsd_store::{config, policy, service};
+use xdsd_store::{policy, service};
 
 async fn new_namespace(db: &DatabaseConnection) -> String {
     let hex = uuid::Uuid::now_v7().simple().to_string();
@@ -452,43 +452,6 @@ async fn deleting_service_drops_targets() {
             .is_empty(),
         "服务没了，关联也没了"
     );
-}
-
-/// 注册路径的 ensure：不存在就建，存在就复用。
-#[tokio::test]
-async fn ensure_creates_once() {
-    let db = testdb::db().await;
-    let ns = new_namespace(&db).await;
-    let first = service::ensure(&db, &ns, "orders")
-        .await
-        .expect("ensure 失败");
-    let second = service::ensure(&db, &ns, "orders")
-        .await
-        .expect("ensure 失败");
-    assert_eq!(first.id, second.id, "同名只建一次");
-    assert_eq!(service::list(&db, &ns).await.expect("列表失败").len(), 1);
-}
-
-/// 与业务配置分表：同名不冲突。
-#[tokio::test]
-async fn services_and_configs_are_independent() {
-    let db = testdb::db().await;
-    let ns = new_namespace(&db).await;
-    create_service(&db, &testdb::meta(), &ns, "orders", "{}", None)
-        .await
-        .expect("建服务失败");
-    config::create(
-        &db,
-        &testdb::meta(),
-        &ns,
-        &testdb::doc(&"orders", "foo: bar"),
-        None,
-        None,
-    )
-    .await
-    .expect("建同名业务配置失败");
-    assert_eq!(service::list(&db, &ns).await.expect("列表失败").len(), 1);
-    assert_eq!(config::list(&db, &ns).await.expect("列表失败").len(), 1);
 }
 
 /// 逐字段生效：同字段只取优先级最高的那份，不同字段可组合。

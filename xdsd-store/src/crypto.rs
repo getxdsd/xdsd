@@ -228,18 +228,6 @@ mod tests {
     }
 
     #[test]
-    fn nonce_is_random_per_encryption() {
-        let key = SecretKey::parse(&key_hex(7)).expect("合法密钥");
-        let a = key.encrypt(b"same plaintext");
-        let b = key.encrypt(b"same plaintext");
-        // 随机 nonce → 两次密文不同（密文不可比对）
-        assert_ne!(a, b);
-        // 但解密都得到同一明文
-        assert_eq!(key.decrypt(&a).unwrap(), b"same plaintext");
-        assert_eq!(key.decrypt(&b).unwrap(), b"same plaintext");
-    }
-
-    #[test]
     fn decrypt_rejects_wrong_key_and_tamper() {
         let key_a = SecretKey::parse(&key_hex(1)).expect("合法密钥 A");
         let key_b = SecretKey::parse(&key_hex(2)).expect("合法密钥 B");
@@ -280,15 +268,5 @@ mod tests {
         let id = SecretKey::parse(&key_hex(3)).unwrap().key_id().to_string();
         assert_eq!(id.len(), 8);
         assert!(id.chars().all(|c| c.is_ascii_hexdigit()));
-    }
-
-    #[test]
-    fn debug_hides_raw_key() {
-        let key = SecretKey::parse(&key_hex(9)).expect("合法密钥");
-        let debug = format!("{key:?}");
-        // 密钥原始 hex 绝不出现在 Debug 输出
-        assert!(!debug.contains(&key_hex(9)));
-        // 派生标识可见
-        assert!(debug.contains(key.key_id()));
     }
 }

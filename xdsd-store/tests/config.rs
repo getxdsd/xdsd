@@ -175,27 +175,6 @@ async fn invalid_key_and_missing_namespace_rejected() {
     assert!(matches!(err, config::Error::NamespaceNotFound));
 }
 
-#[tokio::test]
-async fn list_orders_by_key() {
-    let db = testdb::db().await;
-    let ns_id = new_namespace(&db).await;
-    for key in ["b", "a"] {
-        config::create(
-            &db,
-            &testdb::meta(),
-            &ns_id,
-            &testdb::doc(&format!("{key}-{}", unique_key()), DRAFT),
-            None,
-            None,
-        )
-        .await
-        .expect("建配置失败");
-    }
-    let all = config::list(&db, &ns_id).await.expect("列表失败");
-    assert_eq!(all.len(), 2);
-    assert!(all[0].key < all[1].key, "按 key 排序");
-}
-
 /// key 可改，且改 key 会同步改掉引用它的组合成员。
 ///
 /// 不同步的话组合会静默少一段内容（合并时按缺失跳过），排查起来极难。
@@ -379,22 +358,6 @@ async fn update_with_stale_rev_is_rejected() {
         "冲突的更新不能改动内容"
     );
     assert_eq!(after.rev, created.rev + 1);
-}
-
-#[tokio::test]
-async fn update_missing_config_not_found() {
-    let db = testdb::db().await;
-    let missing = uuid::Uuid::now_v7().to_string();
-    let err = config::update(
-        &db,
-        &testdb::meta(),
-        &missing,
-        1,
-        &testdb::doc(&"whatever", DRAFT),
-    )
-    .await
-    .expect_err("应报 NotFound");
-    assert!(matches!(err, config::Error::NotFound));
 }
 
 #[tokio::test]

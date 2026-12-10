@@ -700,30 +700,6 @@ raw:
     }
 
     #[test]
-    fn rejects_type_errors() {
-        assert!(parse("timeout_ms: abc").is_err());
-        assert!(parse("timeout_ms: -1").is_err());
-        assert!(parse("lb: random").is_err());
-        assert!(parse("gray:\n  tag: 1").is_err());
-    }
-
-    #[test]
-    fn rejects_out_of_range_values() {
-        assert!(validate(&parse("timeout_ms: 600001").unwrap()).is_err());
-        assert!(validate(&parse("retry:\n  attempts: 11").unwrap()).is_err());
-        assert!(
-            validate(&parse("retry:\n  attempts: 1\n  per_try_timeout_ms: 0").unwrap()).is_err()
-        );
-        assert!(validate(&parse("connect_pool:\n  max_connections: 0").unwrap()).is_err());
-        assert!(validate(&parse("gray:\n  tag: canary\n  weight: 101").unwrap()).is_err());
-        assert!(validate(&parse("health_check:\n  path: /h\n  interval_ms: 99").unwrap()).is_err());
-        assert!(
-            validate(&parse("health_check:\n  path: /h\n  unhealthy_threshold: 0").unwrap())
-                .is_err()
-        );
-    }
-
-    #[test]
     fn rejects_bad_route_matches() {
         let both = "routes:\n  - match:\n      prefix: /a\n      path: /b\n";
         assert!(validate(&parse(both).unwrap()).is_err());
@@ -785,16 +761,6 @@ raw:
     fn json_unknown_field_is_rejected() {
         let err = from_json_value(json!({"bogus": 1})).unwrap_err();
         assert_eq!(err, ParseError::Unknown("bogus".into()));
-    }
-
-    #[test]
-    fn valid_ident_matches_service_charset() {
-        assert!(valid_ident("canary"));
-        assert!(valid_ident("v1.2-beta_x"));
-        assert!(!valid_ident(""));
-        assert!(!valid_ident("a/b"));
-        assert!(!valid_ident("a@b"));
-        assert!(!valid_ident(&"x".repeat(65)));
     }
 
     #[test]

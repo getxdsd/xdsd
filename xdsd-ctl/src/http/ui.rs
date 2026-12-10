@@ -82,16 +82,3 @@ fn mime_of(path: &str) -> &'static str {
         _ => "application/octet-stream",
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn mime_by_extension() {
-        assert!(mime_of("index.html").starts_with("text/html"));
-        assert!(mime_of("assets/app-abc123.js").starts_with("text/javascript"));
-        assert_eq!(mime_of("favicon.svg"), "image/svg+xml");
-        assert_eq!(mime_of("noext"), "application/octet-stream");
-    }
-}

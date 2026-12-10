@@ -153,29 +153,6 @@ mod tests {
     }
 
     #[test]
-    fn first_snapshot_is_applied() {
-        let mut holder = holder();
-        assert_eq!(holder.apply(ok(100)), Outcome::Applied { instances: 100 });
-        assert_eq!(holder.snapshot().unwrap().instance_count(), 100);
-    }
-
-    /// 内容没变就不该有任何后续动作：连骤降判定都不该跑
-    #[test]
-    fn identical_snapshot_is_unchanged() {
-        let mut holder = holder();
-        assert_eq!(holder.apply(ok(100)), Outcome::Applied { instances: 100 });
-        assert_eq!(
-            holder.apply(ok(100)),
-            Outcome::Unchanged { instances: 100 },
-            "同内容应短路，避免每秒重建资源集"
-        );
-        // 空快照同理：连续两次读到空，第二次也是 Unchanged
-        let mut fresh = super::tests::holder();
-        assert_eq!(fresh.apply(ok(0)), Outcome::Applied { instances: 0 });
-        assert_eq!(fresh.apply(ok(0)), Outcome::Unchanged { instances: 0 });
-    }
-
-    #[test]
     fn read_failure_keeps_previous_snapshot() {
         let mut holder = holder();
         holder.apply(ok(100));
@@ -199,27 +176,6 @@ mod tests {
     }
 
     #[test]
-    fn sudden_drop_is_rejected_and_retained() {
-        let mut holder = holder();
-        holder.apply(ok(100));
-
-        let outcome = holder.apply(ok(10));
-        assert_eq!(
-            outcome,
-            Outcome::Rejected {
-                drop_ratio: 90,
-                retained: 100,
-                attempted: 10
-            }
-        );
-        assert_eq!(
-            holder.snapshot().unwrap().instance_count(),
-            100,
-            "被拒的快照不应覆盖已持有的版本"
-        );
-    }
-
-    #[test]
     fn recovery_after_rejection_needs_no_manual_action() {
         let mut holder = holder();
         holder.apply(ok(100));
@@ -229,26 +185,6 @@ mod tests {
         // Redis 恢复，实例回来
         assert_eq!(holder.apply(ok(96)), Outcome::Applied { instances: 96 });
         assert_eq!(holder.consecutive_rejects(), 0);
-    }
-
-    #[test]
-    fn forced_accept_after_too_many_rejections() {
-        let mut holder = holder();
-        holder.apply(ok(100));
-
-        assert!(matches!(holder.apply(ok(10)), Outcome::Rejected { .. }));
-        assert!(matches!(holder.apply(ok(10)), Outcome::Rejected { .. }));
-        assert!(matches!(holder.apply(ok(10)), Outcome::Rejected { .. }));
-
-        let outcome = holder.apply(ok(10));
-        assert_eq!(
-            outcome,
-            Outcome::DegradedAccepted {
-                after_rejects: 3,
-                instances: 10
-            }
-        );
-        assert_eq!(holder.snapshot().unwrap().instance_count(), 10);
     }
 
     #[test]

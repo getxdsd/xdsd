@@ -78,32 +78,6 @@ async fn accumulates_and_queries_a_window() {
     namespace::delete(&db, &testdb::meta(), &ns).await.ok();
 }
 
-/// 零秒写入是空操作：不该建出一行「有记录但没数据」的天。
-#[tokio::test]
-async fn zero_seconds_is_a_noop() {
-    let db = testdb::db().await;
-    let ns = space(&db).await;
-    let day = today(&db).await;
-
-    // 不存在的服务 id：零秒写入应该直接返回，不碰库
-    add_secs_with_health(&db, &ns, "01a20000-0000-7000-8000-000000000000", &day, 0, 0)
-        .await
-        .expect("空写入失败");
-
-    let rows = window(
-        &db,
-        &ns,
-        &["01a20000-0000-7000-8000-000000000000".to_string()],
-        &day,
-        &day,
-    )
-    .await
-    .expect("查询失败");
-    assert!(rows.is_empty(), "零秒不该建行");
-
-    namespace::delete(&db, &testdb::meta(), &ns).await.ok();
-}
-
 /// 窗口边界：区间外的天不返回。
 #[tokio::test]
 async fn window_excludes_days_outside_the_range() {

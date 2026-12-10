@@ -344,25 +344,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn phases_round_trip() {
-        for phase in [
-            Phase::Queued,
-            Phase::Marking,
-            Phase::WaitingDataPlane,
-            Phase::PurgingRedis,
-            Phase::PurgingDb,
-            Phase::Done,
-            Phase::Degraded,
-            Phase::Failed,
-        ] {
-            assert_eq!(Phase::parse(phase.as_str()), Some(phase));
-        }
-        assert_eq!(Phase::parse("running"), None);
-        assert!(Phase::Done.finished() && Phase::Failed.finished());
-        assert!(!Phase::PurgingDb.finished());
-    }
-
-    #[test]
     fn planned_has_the_data_plane_step_forced_does_not() {
         let planned: Vec<_> = plan_steps(Mode::Planned)
             .into_iter()

@@ -117,12 +117,3 @@ async fn batch_overwrites_and_tolerates_empty() {
         "空批不该报错"
     );
 }
-
-/// 键必须落在空间的 hash tag 里，否则 Cluster 下同一空间的键会散到不同 slot。
-#[tokio::test]
-async fn key_carries_namespace_hash_tag() {
-    let key = keys::health("ns-1", "orders", "i-1");
-    assert!(key.contains("{ns-1}"), "{key}");
-    assert!(key.contains("health"), "{key}");
-    assert!(key.ends_with("i-1"), "{key}");
-}

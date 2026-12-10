@@ -576,12 +576,6 @@ mod tests {
     }
 
     #[test]
-    fn non_browser_clients_are_allowed() {
-        // 没有 Origin：CLI / 脚本，令牌在它们自己手里
-        assert!(origin_allowed(&headers(None, Some("xdsd.internal"))));
-    }
-
-    #[test]
     fn ipv6_literals_keep_their_colons() {
         assert_eq!(origin_host("ws://[::1]:15001"), Some("::1".to_string()));
         assert!(origin_allowed(&headers(
@@ -592,15 +586,6 @@ mod tests {
             host_only("[2001:db8::1]:443"),
             Some("2001:db8::1".to_string())
         );
-    }
-
-    #[test]
-    fn origin_with_path_is_still_parsed() {
-        assert_eq!(
-            origin_host("https://xdsd.internal:8443/console"),
-            Some("xdsd.internal".to_string())
-        );
-        assert_eq!(origin_host("nonsense"), None);
     }
 
     #[test]

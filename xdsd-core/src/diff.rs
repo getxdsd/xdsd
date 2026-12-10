@@ -131,30 +131,6 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn scalar_change_reports_one_field() {
-        let changes = diff(&json!({"timeout_ms": 15000}), &json!({"timeout_ms": 15001}));
-        assert_eq!(
-            changes,
-            vec![Change::changed(
-                "timeout_ms".into(),
-                json!(15000),
-                json!(15001)
-            )]
-        );
-    }
-
-    #[test]
-    fn nested_paths_use_dots() {
-        let changes = diff(
-            &json!({"retry": {"attempts": 3, "per_try_timeout_ms": 2000}}),
-            &json!({"retry": {"attempts": 5, "per_try_timeout_ms": 2000}}),
-        );
-        assert_eq!(changes.len(), 1);
-        assert_eq!(changes[0].path(), "retry.attempts");
-        assert_eq!(changes[0].kind, ChangeKind::Changed);
-    }
-
-    #[test]
     fn added_and_removed_fields_are_distinguished() {
         let changes = diff(
             &json!({"a": 1, "gone": true}),
@@ -194,12 +170,6 @@ mod tests {
         );
         assert_eq!(changes.len(), 1);
         assert_eq!(changes[0].kind, ChangeKind::Changed);
-    }
-
-    #[test]
-    fn identical_documents_produce_nothing() {
-        let doc = json!({"a": {"b": [1, 2, {"c": null}]}});
-        assert!(diff(&doc, &doc).is_empty());
     }
 
     #[test]

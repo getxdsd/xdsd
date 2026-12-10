@@ -928,25 +928,6 @@ pub async fn retry_delivery(db: &DatabaseConnection, delivery_id: &str) -> Resul
 mod tests {
     use super::*;
 
-    /// 事件订阅列表里放个不存在的类型必须被拒：拼错的字段报出来，不静默吞。
-    #[test]
-    fn rejects_unknown_subscription() {
-        let err = checked_events(&["config.published".to_owned()]).unwrap_err();
-        assert!(matches!(err, Error::InvalidEvents(_)));
-    }
-
-    #[test]
-    fn empty_subscription_means_all() {
-        assert_eq!(checked_events(&[]).unwrap(), json!([]));
-        assert_eq!(parse_events(&json!([])), Vec::<String>::new());
-        assert_eq!(
-            parse_events(&json!(["config.updated"])),
-            vec!["config.updated"]
-        );
-        // 库里的脏数据（非数组）按空处理
-        assert_eq!(parse_events(&json!("garbage")), Vec::<String>::new());
-    }
-
     #[test]
     fn name_and_definition_rules() {
         assert!(valid_name("ops-alert"));

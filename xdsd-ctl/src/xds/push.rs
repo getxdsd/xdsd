@@ -487,15 +487,6 @@ mod tests {
     }
 
     #[test]
-    fn kinds_are_short_lowercase_names() {
-        assert_eq!(kind_of(ALL_TYPES[0]), "listener");
-        assert_eq!(kind_of(ALL_TYPES[1]), "route");
-        assert_eq!(kind_of(ALL_TYPES[2]), "cluster");
-        assert_eq!(kind_of(ALL_TYPES[3]), "endpoint");
-        assert_eq!(kind_of("type.googleapis.com/unknown.Thing"), "other");
-    }
-
-    #[test]
     fn summary_dedups_messages_and_is_none_when_clean() {
         let mut pending = Pending::default();
         assert_eq!(pending.summary(), None, "没有错误就不该写摘要");

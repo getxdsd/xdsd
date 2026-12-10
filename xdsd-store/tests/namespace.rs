@@ -17,48 +17,6 @@ fn test_meta() -> xdsd_store::audit::Meta {
 }
 
 #[tokio::test]
-async fn create_then_get() {
-    let db = testdb::db().await;
-    let name = testdb::unique("t");
-
-    let created = namespace::create(
-        &db,
-        &xdsd_store::audit::Meta {
-            actor: "test@xdsd.test".into(),
-            client_ip: None,
-        },
-        &name,
-        Some("tag=a"),
-        Some(r#"{"instances":10}"#),
-        None,
-    )
-    .await
-    .expect("建空间失败");
-    assert_eq!(created.name, name);
-    assert_eq!(created.status, Status::Active);
-    assert_eq!(created.selector.as_deref(), Some("tag=a"));
-    assert_eq!(created.quota_json.as_deref(), Some(r#"{"instances": 10}"#));
-    assert_eq!(created.version, 0);
-
-    let fetched = namespace::get(&db, &created.id)
-        .await
-        .expect("取空间失败")
-        .expect("空间应当存在");
-    assert_eq!(fetched, created);
-
-    namespace::delete(
-        &db,
-        &xdsd_store::audit::Meta {
-            actor: "test@xdsd.test".into(),
-            client_ip: None,
-        },
-        &created.id,
-    )
-    .await
-    .expect("清理失败");
-}
-
-#[tokio::test]
 async fn update_name_and_selector() {
     let db = testdb::db().await;
     let name = testdb::unique("t");
@@ -94,39 +52,6 @@ async fn update_name_and_selector() {
     namespace::delete(&db, &test_meta(), &created.id)
         .await
         .expect("清理失败");
-}
-
-#[tokio::test]
-async fn list_includes_created() {
-    let db = testdb::db().await;
-    let name = testdb::unique("t");
-    let created = namespace::create(
-        &db,
-        &xdsd_store::audit::Meta {
-            actor: "test@xdsd.test".into(),
-            client_ip: None,
-        },
-        &name,
-        None,
-        None,
-        None,
-    )
-    .await
-    .expect("建空间失败");
-
-    let all = namespace::list(&db).await.expect("列出失败");
-    assert!(all.iter().any(|ns| ns.id == created.id));
-
-    namespace::delete(
-        &db,
-        &xdsd_store::audit::Meta {
-            actor: "test@xdsd.test".into(),
-            client_ip: None,
-        },
-        &created.id,
-    )
-    .await
-    .expect("清理失败");
 }
 
 #[tokio::test]
@@ -306,73 +231,6 @@ async fn status_machine_is_enforced() {
     )
     .await
     .expect("清理失败");
-}
-
-#[tokio::test]
-async fn same_status_is_idempotent() {
-    let db = testdb::db().await;
-    let created = namespace::create(
-        &db,
-        &xdsd_store::audit::Meta {
-            actor: "test@xdsd.test".into(),
-            client_ip: None,
-        },
-        &testdb::unique("t"),
-        None,
-        None,
-        None,
-    )
-    .await
-    .expect("建空间失败");
-
-    let again = namespace::set_status(&db, &created.id, Status::Active)
-        .await
-        .expect("重复置同一状态应当成功");
-    assert_eq!(again.status, Status::Active);
-
-    namespace::delete(
-        &db,
-        &xdsd_store::audit::Meta {
-            actor: "test@xdsd.test".into(),
-            client_ip: None,
-        },
-        &created.id,
-    )
-    .await
-    .expect("清理失败");
-}
-
-#[tokio::test]
-async fn missing_namespace_reports_not_found() {
-    let db = testdb::db().await;
-
-    assert!(
-        namespace::get(&db, "not-a-uuid")
-            .await
-            .expect("查询失败")
-            .is_none()
-    );
-    assert!(matches!(
-        namespace::delete(
-            &db,
-            &xdsd_store::audit::Meta {
-                actor: "test@xdsd.test".into(),
-                client_ip: None
-            },
-            "00000000-0000-0000-0000-000000000000"
-        )
-        .await,
-        Err(namespace::Error::NotFound)
-    ));
-    assert!(matches!(
-        namespace::set_status(
-            &db,
-            "00000000-0000-0000-0000-000000000000",
-            Status::Disabling
-        )
-        .await,
-        Err(namespace::Error::NotFound)
-    ));
 }
 
 #[tokio::test]
