@@ -22,7 +22,7 @@ base64 = "0.22"
 chacha20poly1305 = { version = "0.10", features = ["rand_core"] }
 getrandom = "0.3"
 # 票据签名用 HMAC，不再用「key ‖ message」的 prefix-SHA256
-hmac = "0.12"
+hmac = "0.13"
 # 网段判定（CIDR 包含关系）
 ipnet = "2"
 redis = { version = "1", features = ["tokio-comp", "connection-manager"] }
